@@ -122,7 +122,6 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
         ? null
         : Number(session.amount_total);
 
-      // `markPaid` ya pasa el pedido a 'Pagada' en la misma transacción.
       const result = await paymentRepository.markPaid({ sessionId, amountTotal });
       if (result.transitioned !== true) {
         return {
@@ -136,6 +135,17 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
 
       const idPedido = Number(pago.id_pedido);
       const idCliente = Number(pago.id_cliente ?? session.metadata?.id_cliente);
+
+      if (orders.mode === 'mock') {
+        const orderUpdated = await orders.markPaid(idPedido);
+        if (!orderUpdated) {
+          throw new AppError(
+            500,
+            'ORDER_STATE_SYNC_FAILED',
+            'No se pudo actualizar el estado del pedido después de confirmar el pago.'
+          );
+        }
+      }
 
       // No se espera al CRM ni a Inventario para responder 200 a Stripe: si uno
       // falla, el pago sigue confirmado y no provoca reintentos innecesarios.

@@ -50,6 +50,11 @@ const sesionCreada = {
   pago: { id_pago: 5, estado: 'abierta' }
 };
 
+const intencionRegistrada = {
+  success: true,
+  intention: { id: 'intention_test_1', status: 'registrado', mode: 'mock' }
+};
+
 /** Deja al usuario como cliente autenticado con el carrito guardado en la BD. */
 function iniciarSesionCliente() {
   localStorage.setItem('lesgo_auth_token', 'token-cliente');
@@ -95,6 +100,7 @@ describe('checkout con tarjeta', () => {
     iniciarSesionCliente();
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
       if (url.endsWith('/api/pagos/stripe/session') && init?.method === 'POST') return json(sesionCreada, 201);
       return json({ success: false, message: `fetch inesperado: ${url}` }, 500);
@@ -126,6 +132,22 @@ describe('checkout con tarjeta', () => {
       observaciones: ''
     });
 
+    const llamadaIntencion = fetchMock.mock.calls.find(
+      ([url, init]) => String(url).endsWith('/api/crm/intencion-compra') && init?.method === 'POST'
+    );
+    expect(llamadaIntencion).toBeTruthy();
+    const [, initIntencion] = llamadaIntencion!;
+    expect(JSON.parse(String(initIntencion!.body))).toEqual({
+      productos: [{ id_producto: product.id, cantidad: 2 }],
+      monto_total: 179980,
+      canal_origen: 'web',
+      idempotencyKey: `crm-intention-${headers['Idempotency-Key']}`
+    });
+    const llamadas = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(llamadas.indexOf('/api/crm/intencion-compra')).toBeLessThan(
+      llamadas.indexOf('/api/pedidos')
+    );
+
     const llamadaSesion = fetchMock.mock.calls.find(
       ([url, init]) => String(url).endsWith('/api/pagos/stripe/session') && init?.method === 'POST'
     );
@@ -135,10 +157,33 @@ describe('checkout con tarjeta', () => {
     expect(cantidadEnCarrito()).toBe(2);
   });
 
+  it('si falla el registro CRM no crea el pedido ni inicia el pago', async () => {
+    iniciarSesionCliente();
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
+      if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/crm/intencion-compra')) {
+        return json({ success: false, message: 'CRM no disponible.' }, 503);
+      }
+      return json({ success: false, message: `fetch inesperado: ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    montarCheckout();
+    completarFormulario();
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
+
+    expect((await screen.findByRole('status')).textContent).toContain('CRM no disponible.');
+    const llamadas = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(llamadas.some(url => url.endsWith('/api/pedidos'))).toBe(false);
+    expect(llamadas.some(url => url.includes('/api/pagos/'))).toBe(false);
+    expect(cantidadEnCarrito()).toBe(2);
+  });
+
   it('si falla la creación de la sesión muestra el error, conserva el carrito y permite reintentar', async () => {
     iniciarSesionCliente();
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
       if (url.endsWith('/api/pagos/stripe/session')) {
         return json({ success: false, message: 'No se pudo iniciar el pago con tarjeta.' }, 503);
@@ -174,6 +219,7 @@ describe('checkout con tarjeta', () => {
     const llamadas = fetchMock.mock.calls.map(([url]) => String(url));
     expect(llamadas.some(url => url.includes('/api/pagos/'))).toBe(false);
     expect(llamadas.some(url => url.endsWith('/api/pedidos'))).toBe(false);
+    expect(llamadas.some(url => url.endsWith('/api/crm/intencion-compra'))).toBe(false);
     expect(redirigirAStripe).not.toHaveBeenCalled();
     expect(cantidadEnCarrito()).toBe(2);
   });
@@ -184,6 +230,7 @@ describe('checkout con transferencia', () => {
     iniciarSesionCliente();
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
       if (url.includes('/api/pedidos/cliente/')) return json({ success: true, pedidos: [] });
       return json({ success: false, message: `fetch inesperado: ${url}` }, 500);

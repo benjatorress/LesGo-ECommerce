@@ -704,27 +704,12 @@ const orderRequest = (metodoPago = 'tarjeta') => ({
   metodo_pago: metodoPago
 });
 
-/**
- * App completa con repositorios en memoria. El mock de pagos no conoce los
- * pedidos, así que se emula el `UPDATE ecom_pedido SET estado='Pagada'` que la
- * implementación PostgreSQL hace en la misma transacción de `markPaid`.
- */
+// App completa con repositorios en memoria.
 function paymentsSetup({ crmFails = false } = {}) {
   const pedidos = [];
   const orders = createMockOrderRepository({ pedidos, detalles: [] });
   const inventory = createInventoryService({ INVENTORY_MODE: 'mock' });
   const paymentRepository = createMockPaymentRepository();
-  const markPaid = paymentRepository.markPaid.bind(paymentRepository);
-  paymentRepository.markPaid = async (input) => {
-    const result = await markPaid(input);
-    const pedido = result.transitioned
-      ? pedidos.find(p => p.id_pedido === result.pago.id_pedido)
-      : null;
-    if (pedido?.estado === 'Pendiente') {
-      pedido.estado = 'Pagada';
-    }
-    return result;
-  };
   // CRM mock real detrás de un contador: en la creación queda 'mock' (no
   // 'synced'), así el webhook reintenta la sincronización una única vez.
   const crmAdapter = createCrmAdapter({ CRM_MODE: 'mock' });

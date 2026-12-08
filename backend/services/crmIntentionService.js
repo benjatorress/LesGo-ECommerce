@@ -35,6 +35,7 @@ export function createCrmIntentionAdapter(env = process.env, fetchImpl = fetch) 
 
   // Almacenamiento local solo para modo mock (datos locales)
   const intentions = new Map();
+  const intentionIdsByKey = new Map();
 
   return {
     mode,
@@ -45,6 +46,14 @@ export function createCrmIntentionAdapter(env = process.env, fetchImpl = fetch) 
       }
 
       if (mode === 'mock') {
+        const fingerprint = JSON.stringify(intention);
+        const existing = intentionIdsByKey.get(key);
+        if (existing) {
+          if (existing.fingerprint !== fingerprint) {
+            throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'La clave ya corresponde a otra intención.');
+          }
+          return { id: existing.id, status: 'registrado', mode };
+        }
         const id = `intention_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const record = {
           id,
@@ -55,6 +64,7 @@ export function createCrmIntentionAdapter(env = process.env, fetchImpl = fetch) 
           mode: 'mock'
         };
         intentions.set(id, record);
+        intentionIdsByKey.set(key, { id, fingerprint });
         return { id, status: 'registrado', mode };
       }
 

@@ -16,6 +16,7 @@ import type { Product } from './data/products';
 import { getSession, clearSession, getCarritoApi, type Usuario } from './services/api';
 import { crearPedidoApi } from './services/pedidosApi';
 import { crearSesionPagoApi, redirigirAStripe } from './services/pagosApi';
+import { registrarIntencionCompraApi } from './services/crmIntentionApi';
 import type { CrearPedidoPayload } from './services/checkoutContract';
 import { useCart } from './context/CartContext.tsx';
 import { OrdersView } from './components/OrdersView';
@@ -101,15 +102,20 @@ export function App() {
   };
 
   /**
-   * Crea el pedido y continúa según el método de pago: la transferencia se
-   * confirma en la tienda y la tarjeta se cobra en Stripe. El carrito sólo se
-   * vacía cuando el pago ya no puede fallar.
+   * Registra primero la intención y sólo después crea el pedido. La transferencia
+   * continúa en la tienda; la tarjeta se cobra en Stripe.
    */
   const handleConfirmOrder = async (payload: CrearPedidoPayload, idempotencyKey: string) => {
-    if (!currentUser || currentUser.tipo !== 'cliente') {
+    if (!currentUser || currentUser.tipo !== 'cliente' || currentUser.id_cliente === undefined) {
       setAuthModal('login');
       throw new Error('Inicia sesión como cliente para completar la compra.');
     }
+
+    await registrarIntencionCompraApi({
+      productos: payload.items,
+      monto_total: cartItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0),
+      canal_origen: 'web'
+    }, idempotencyKey);
 
     const pedido = await crearPedidoApi(payload, idempotencyKey);
 

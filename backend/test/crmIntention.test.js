@@ -13,8 +13,8 @@ const baseIntention = {
   canal_origen: 'web'
 };
 
-test('crmIntention: createApp inicia y conecta el modo mock', () => {
-  const app = createApp({
+function createTestApp(crmIntention) {
+  return createApp({
     inventory: { mode: 'mock' },
     inventoryMovement: { mode: 'disabled' },
     orders: { mode: 'mock', list: async () => [], get: async () => null },
@@ -22,10 +22,97 @@ test('crmIntention: createApp inicia y conecta el modo mock', () => {
     carts: { mode: 'mock' },
     payments: { mode: 'disabled' },
     paymentRepository: { mode: 'mock' },
-    crmIntention: 'mock'
+    crmIntention
+  });
+}
+
+async function listen(app, t) {
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+test('crmIntention: createApp inicia y conecta el modo mock', () => {
+  const app = createTestApp('mock');
+  assert.equal(app.locals.crmIntention.mode, 'mock');
+});
+
+test('crmIntention: el endpoint registra con identidad autenticada y deduplica reintentos', async t => {
+  const base = `${await listen(createTestApp('mock'), t)}/api`;
+  const login = await fetch(`${base}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente@lesgo.cl', password: 'password123' })
+  }).then(response => response.json());
+  const headers = {
+    Authorization: `Bearer ${login.token}`,
+    'Content-Type': 'application/json'
+  };
+  const payload = {
+    productos: [{ id_producto: 'lego-city-station', cantidad: 2 }],
+    monto_total: 179980,
+    canal_origen: 'web',
+    idempotencyKey: 'crm-intention-checkout-123'
+  };
+
+  const firstResponse = await fetch(`${base}/crm/intencion-compra`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload)
+  });
+  const first = await firstResponse.json();
+  const secondResponse = await fetch(`${base}/crm/intencion-compra`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload)
+  });
+  const second = await secondResponse.json();
+  const conflictResponse = await fetch(`${base}/crm/intencion-compra`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, monto_total: 1 })
+  });
+  const forgedCustomerResponse = await fetch(`${base}/crm/intencion-compra`, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ ...payload, id_cliente: 2, idempotencyKey: 'crm-intention-other-123' })
   });
 
-  assert.equal(app.locals.crmIntention.mode, 'mock');
+  assert.equal(firstResponse.status, 201);
+  assert.equal(secondResponse.status, 201);
+  assert.equal(first.intention.id, second.intention.id);
+  assert.equal(conflictResponse.status, 409);
+  assert.equal(forgedCustomerResponse.status, 403);
+  const list = await fetch(`${base}/crm/intenciones`, { headers }).then(response => response.json());
+  assert.equal(list.total, 1);
+  assert.equal(list.intenciones[0].id_cliente, 1);
+  assert.equal(list.intenciones[0].nombre_cliente, 'Valentina Soto');
+});
+
+test('crmIntention: el modo disabled rechaza la intención para bloquear el pedido', async t => {
+  const base = `${await listen(createTestApp('disabled'), t)}/api`;
+  const login = await fetch(`${base}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente@lesgo.cl', password: 'password123' })
+  }).then(response => response.json());
+  const response = await fetch(`${base}/crm/intencion-compra`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${login.token}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      productos: [{ id_producto: 'lego-city-station', cantidad: 1 }],
+      monto_total: 89990,
+      canal_origen: 'web',
+      idempotencyKey: 'crm-intention-checkout-456'
+    })
+  });
+
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'CRM_INTENTION_DISABLED');
 });
 
 test('crmIntention: modo disabled no registra nada', async () => {
