@@ -59,6 +59,20 @@ export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALL
         event
       };
     },
+    async markPaid(orderId) {
+      const pedido = pedidos.find(p => p.id_pedido === orderId);
+      if (!pedido) {
+        return false;
+      }
+      if (pedido.estado === 'Pagada') {
+        return true;
+      }
+      if (pedido.estado !== 'Pendiente') {
+        return false;
+      }
+      pedido.estado = 'Pagada';
+      return true;
+    },
     async markCrm(orderId, status) {
       const result = [...outbox.values()].find(e => e.pedido.id_pedido === orderId);
       if (result) {
