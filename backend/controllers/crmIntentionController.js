@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
 
 const parseId = (value) => {
@@ -9,10 +10,6 @@ const parseId = (value) => {
 };
 
 const REQUIRED_FIELDS = [
-  'id_cliente',
-  'nombre_cliente',
-  'email',
-  'rut',
   'productos',
   'monto_total',
   'canal_origen'
@@ -25,11 +22,16 @@ const REQUIRED_FIELDS = [
  * Endpoint: POST /api/crm/intencion-compra
  */
 export const registrarIntencionCompra = async (req, res) => {
-  const intention = req.body || {};
+  const input = req.body || {};
+  const customer = req.customer;
+  const idCliente = parseId(customer?.id_cliente);
+  if (idCliente === null) {
+    throw new AppError(401, 'CUSTOMER_REQUIRED', 'Se requiere una sesión de cliente.');
+  }
 
   // Validar campos obligatorios
   const missing = REQUIRED_FIELDS.filter(field => {
-    const value = intention[field];
+    const value = input[field];
     return value === undefined || value === null || value === '';
   });
   if (missing.length > 0) {
@@ -37,26 +39,50 @@ export const registrarIntencionCompra = async (req, res) => {
   }
 
   // Validar que productos sea un array no vacío
-  if (!Array.isArray(intention.productos) || intention.productos.length === 0) {
+  if (!Array.isArray(input.productos) || input.productos.length === 0) {
     throw new AppError(400, 'INVALID_PRODUCTS', 'El campo productos debe ser un array con al menos un elemento.');
   }
 
   // Validar monto_total numérico positivo
-  const monto = Number(intention.monto_total);
+  const monto = Number(input.monto_total);
   if (!Number.isFinite(monto) || monto <= 0) {
     throw new AppError(400, 'INVALID_MONTO', 'El monto_total debe ser un número positivo.');
   }
 
-  const idCliente = parseId(intention.id_cliente);
-  if (idCliente === null) {
-    throw new AppError(400, 'INVALID_CLIENT_ID', 'El id_cliente debe ser un entero positivo.');
+  if (typeof input.canal_origen !== 'string' || !input.canal_origen.trim()) {
+    throw new AppError(400, 'INVALID_CHANNEL', 'El canal_origen debe ser un texto no vacío.');
   }
 
-  // Generar clave de idempotencia si no se envía
-  const idempotencyKey = intention.idempotencyKey || `intention-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  if (input.id_cliente !== undefined) {
+    const requestedId = parseId(input.id_cliente);
+    if (requestedId === null) {
+      throw new AppError(400, 'INVALID_CLIENT_ID', 'El id_cliente debe ser un entero positivo.');
+    }
+    if (requestedId !== idCliente) {
+      throw new AppError(403, 'CUSTOMER_MISMATCH', 'El cliente no coincide con la sesión.');
+    }
+  }
+
+  const idempotencyKey = input.idempotencyKey ?? `intention-${randomUUID()}`;
+  if (typeof idempotencyKey !== 'string' || !/^[a-zA-Z0-9_-]{8,128}$/.test(idempotencyKey)) {
+    throw new AppError(400, 'INVALID_IDEMPOTENCY_KEY', 'La clave de idempotencia debe tener entre 8 y 128 caracteres válidos.');
+  }
+
+  const intention = {
+    id_cliente: idCliente,
+    nombre_cliente: customer.nombre,
+    email: customer.email,
+    rut: customer.rut,
+    productos: input.productos,
+    monto_total: monto,
+    canal_origen: input.canal_origen.trim()
+  };
 
   const crmIntentionAdapter = req.app.locals.crmIntention;
   const result = await crmIntentionAdapter.send(intention, idempotencyKey);
+  if (result.status === 'disabled') {
+    throw new AppError(503, 'CRM_INTENTION_DISABLED', 'No se pudo registrar la intención de compra para CRM.');
+  }
 
   return res.status(201).json({
     success: true,
