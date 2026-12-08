@@ -359,6 +359,61 @@ export async function loginApi(credentials: LoginCredentials): Promise<AuthRespo
 }
 
 /**
+ * Verifica la identidad del cliente antes de permitir acceso a pedidos
+ * POST /api/auth/verificar-identidad
+ */
+export interface VerificarIdentidadRequest {
+  email: string;
+  password: string;
+}
+
+export interface VerificarIdentidadResponse {
+  success: boolean;
+  message: string;
+  reason?: 'missing_fields' | 'invalid_credentials' | 'user_inactive' | 'unknown_error' | 'network_error';
+  usuario?: Usuario;
+  statusHttp?: number;
+}
+
+export async function verificarIdentidadApi(
+  credentials: VerificarIdentidadRequest
+): Promise<VerificarIdentidadResponse> {
+  const url = `${API_BASE_URL}/auth/verificar-identidad`;
+
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(credentials)
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      return {
+        success: false,
+        message: data.message || 'Error de verificación de identidad.',
+        reason: data.reason || (response.status === 401 ? 'invalid_credentials' : 'unknown_error'),
+        statusHttp: response.status
+      } as VerificarIdentidadResponse;
+    }
+
+    return {
+      success: true,
+      message: data.message || 'Identidad verificada correctamente.',
+      usuario: data.usuario,
+      statusHttp: response.status
+    } as VerificarIdentidadResponse;
+  } catch (error) {
+    return {
+      success: false,
+      message: 'No se pudo conectar con el servidor de verificación.',
+      reason: 'network_error'
+    } as VerificarIdentidadResponse;
+  }
+}
+
+/**
  * Solicita recuperación / cambio de contraseña POST /api/auth/forgot-password
  */
 export async function solicitarCambioPasswordApi(email: string): Promise<{ success: boolean; message: string }> {
