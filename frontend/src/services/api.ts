@@ -404,7 +404,7 @@ export async function verificarIdentidadApi(
       usuario: data.usuario,
       statusHttp: response.status
     } as VerificarIdentidadResponse;
-  } catch (error) {
+  } catch {
     return {
       success: false,
       message: 'No se pudo conectar con el servidor de verificación.',
