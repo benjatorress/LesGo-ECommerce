@@ -16,8 +16,9 @@ const FAILED_EVENTS = {
 
 /**
  * Procesa eventos de Stripe de forma idempotente: la transición a `pagada` del
- * repositorio devuelve `transitioned: true` sólo la primera vez, y tanto el CRM
- * como el descuento de inventario se disparan únicamente en ese caso.
+ * repositorio devuelve `transitioned: true` sólo la primera vez, y el CRM se
+ * sincroniza una única vez en ese caso. Al pagar no se toca Inventario: la
+ * reserva queda PENDIENTE hasta el despacho de Logística.
  */
 export function createStripeWebhookService({ paymentRepository, orders, crm, inventoryMovement }) {
   /**
@@ -43,25 +44,19 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
   }
 
   /**
-   * Notificación best-effort de egreso (SALIDA) hacia Inventario al confirmar
-   * el pago. Lee las líneas desde `orders.get` (o el outbox si no hay detalle).
+   * Libera la reserva en Inventario cuando el intento de pago se cierra sin
+   * cobrar (expiración o fallo definitivo). Si la liberación falla se propaga el
+   * error para que el route handler responda 500 y Stripe reintente: Inventario
+   * no expira las reservas por tiempo.
    */
-  async function syncInventoryEgress(idPedido, idCliente) {
+  async function releaseReservation(idPedido) {
     if (!inventoryMovement || inventoryMovement.mode === 'disabled') {
       return { status: 'disabled' };
     }
-    if (!Number.isSafeInteger(idCliente) || idCliente <= 0) {
+    if (!Number.isSafeInteger(Number(idPedido)) || Number(idPedido) <= 0) {
       return { status: 'skipped' };
     }
-    const stored = await orders.get(idCliente, idPedido);
-    const lineas = stored?.detalle?.length
-      ? stored.detalle
-      : (stored?.event?.payload?.items ?? []);
-
-    if (!lineas.length) {
-      return { status: 'skipped' };
-    }
-    return inventoryMovement.registerEgress({ idPedido, lineas });
+    return inventoryMovement.release(idPedido);
   }
 
   /**
@@ -108,7 +103,22 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
           sessionId,
           estado: FAILED_EVENTS[type]
         });
-        return { received: true, estado: result.pago?.estado ?? null, crmSync: null, inventorySync: null };
+        const pagoCerrado = result.pago;
+        // No se libera una venta ya confirmada ni un pago en revisión.
+        if (pagoCerrado && !['pagada', 'revision'].includes(pagoCerrado.estado)) {
+          // Salvaguarda: si hay un intento más nuevo abierto, este evento es viejo.
+          const abierto = await paymentRepository.findOpenByOrder(pagoCerrado.id_pedido);
+          if (!abierto || abierto.stripe_session_id === sessionId) {
+            try {
+              // Si la liberación falla se propaga como 500: Stripe reintenta el
+              // webhook hasta que la liberación se consiga (Inventario no expira).
+              await releaseReservation(pagoCerrado.id_pedido);
+            } catch (error) {
+              throw new AppError(500, error?.code ?? 'INVENTORY_RELEASE_FAILED', error?.message ?? 'No se pudo liberar la reserva.');
+            }
+          }
+        }
+        return { received: true, estado: pagoCerrado?.estado ?? null, crmSync: null, inventorySync: null };
       }
 
       if (type === 'checkout.session.completed' && session.payment_status !== 'paid') {
@@ -144,12 +154,9 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
         return 'pending';
       });
 
-      const inventorySync = syncInventoryEgress(idPedido, idCliente).catch((error) => {
-        console.error(`[pagos] Egreso de inventario no registrado para el pedido ${idPedido}: ${error.message}`);
-        return { status: 'failed' };
-      });
-
-      return { received: true, transitioned: true, crmSync, inventorySync };
+      // Al pagar no se toca Inventario: la reserva queda PENDIENTE hasta que
+      // Logística despache. El egreso (despacho) pertenece a ese flujo.
+      return { received: true, transitioned: true, crmSync, inventorySync: null };
     }
   };
 }

@@ -417,17 +417,22 @@ export const CatalogView: React.FC<CatalogViewProps> = ({
                     <span className="product-pill-price">
                       {product.formattedPrice}
                     </span>
-                    <button
-                      type="button"
-                      className="product-quick-add-btn"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onAddToCart?.(product);
-                      }}
-                      title="Añadir al carrito"
-                    >
-                      <Plus size={15} strokeWidth={2.8} />
-                    </button>
+                    {product.stock <= 0 ? (
+                      <span className="product-stock-badge agotado">Agotado</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="product-quick-add-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onAddToCart?.(product);
+                        }}
+                        title="Añadir al carrito"
+                        disabled={product.stock <= 0}
+                      >
+                        <Plus size={15} strokeWidth={2.8} />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

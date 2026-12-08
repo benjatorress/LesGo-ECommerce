@@ -12,6 +12,8 @@ import { createInventoryMovementService } from './services/inventoryMovementServ
 import { createOrderRepository } from './repositories/orderRepository.js';
 import { createCartRepository } from './repositories/cartRepository.js';
 import { createPaymentRepository } from './repositories/paymentRepository.js';
+import { createCustomerRepository } from './repositories/customerRepository.js';
+import { createAuthValidatorClient } from './services/authValidatorClient.js';
 import { createCrmAdapter } from './services/crmService.js';
 import { createStripeGateway } from './services/paymentService.js';
 import { createStripeWebhookService } from './services/stripeWebhookService.js';
@@ -26,7 +28,9 @@ export function createApp({
   carts,
   pedidoReader,
   payments,
-  paymentRepository
+  paymentRepository,
+  customers,
+  authValidator
 } = {}) {
   const app = express();
   app.locals.inventory = inventory || createInventoryService();
@@ -45,6 +49,8 @@ export function createApp({
   app.locals.carts = carts || createCartRepository();
   app.locals.payments = payments || createStripeGateway();
   app.locals.paymentRepository = paymentRepository || createPaymentRepository();
+  app.locals.customers = customers || createCustomerRepository();
+  app.locals.authValidator = authValidator || createAuthValidatorClient();
   app.locals.paymentWebhooks = createStripeWebhookService({
     paymentRepository: app.locals.paymentRepository,
     orders: app.locals.orders,
@@ -67,7 +73,8 @@ export function createApp({
     persistence: app.locals.orders.mode,
     crm: app.locals.crm.mode,
     payments: app.locals.payments.mode,
-    paymentPersistence: app.locals.paymentRepository.mode
+    paymentPersistence: app.locals.paymentRepository.mode,
+    authValidator: app.locals.authValidator.mode
   }));
   app.use('/api/auth', authRoutes);
   app.use('/api/productos', productosRoutes);

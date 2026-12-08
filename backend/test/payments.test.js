@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { afterEach } from 'node:test';
 import {
   FAKE_SIGNATURE,
   buildLineItems,
@@ -13,10 +14,19 @@ import {
 } from '../repositories/paymentRepository.js';
 import { createMockOrderRepository } from '../repositories/orderRepository.js';
 import { createInventoryService } from '../services/inventoryService.js';
+import { createInventoryMovementService } from '../services/inventoryMovementService.js';
 import { createCrmAdapter } from '../services/crmService.js';
 import { createStripeWebhookService } from '../services/stripeWebhookService.js';
 import { createOrder } from '../services/orderService.js';
 import { createApp } from '../app.js';
+import { PRODUCTOS } from '../data/productosData.js';
+
+const stockOriginal = new Map(PRODUCTOS.map((p) => [p.id, p.stock]));
+afterEach(() => {
+  for (const producto of PRODUCTOS) {
+    producto.stock = stockOriginal.get(producto.id);
+  }
+});
 
 function fakeStripe() {
   const calls = [];
@@ -196,6 +206,8 @@ test('gateway fake: sesión determinista con la metadata del pedido', async () =
     id_cliente: '3'
   });
   assert.ok(session.expiresAt);
+  const deltaExpira = Math.floor((new Date(session.expiresAt).getTime() - Date.now()) / 1000);
+  assert.ok(deltaExpira >= 1790 && deltaExpira <= 1810);
 });
 
 test('gateway fake: valida el monto antes de simular la sesión', async () => {
@@ -268,6 +280,9 @@ test('gateway stripe: crea la sesión con metadata, moneda, URLs e idempotencia'
     'http://localhost:5173/?view=checkout-success&session_id={CHECKOUT_SESSION_ID}'
   );
   assert.equal(params.cancel_url, 'http://localhost:5173/?view=checkout&pago=cancelado');
+  assert.equal(typeof params.expires_at, 'number');
+  const deltaExpira = params.expires_at - Math.floor(Date.now() / 1000);
+  assert.ok(deltaExpira >= 1790 && deltaExpira <= 1810);
   assert.deepEqual(options, { idempotencyKey: 'clave-123' });
 
   assert.equal(session.sessionId, 'cs_test_injected');
@@ -691,15 +706,15 @@ test('retrieveCheckoutSession: disabled 503, fake abierta y stripe delega en el 
   assert.deepEqual(stripe.retrieved, ['cs_9']);
 });
 
-const CUSTOMER = { id_cliente: 1, nombre: 'Valentina Soto', email: 'cliente@lesgo.cl' };
+const CUSTOMER = { id_cliente: 1, nombre: 'Valentina Soto', email: 'cliente@lesgo.cl', rut: '12.345.678-5' };
 
 const orderRequest = (metodoPago = 'tarjeta') => ({
   items: [{ id_producto: 'lego-city-station', cantidad: 2 }],
   envio: {
     direccion_entrega: 'Calle 1',
-    comuna_entrega: 'Centro',
+    comuna_entrega: 'Antofagasta',
     ciudad_entrega: 'Antofagasta',
-    telefono_contacto: '123456789'
+    telefono_contacto: '+56 9 1234 5678'
   },
   metodo_pago: metodoPago
 });
@@ -713,6 +728,7 @@ function paymentsSetup({ crmFails = false } = {}) {
   const pedidos = [];
   const orders = createMockOrderRepository({ pedidos, detalles: [] });
   const inventory = createInventoryService({ INVENTORY_MODE: 'mock' });
+  const inventoryMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
   const paymentRepository = createMockPaymentRepository();
   const markPaid = paymentRepository.markPaid.bind(paymentRepository);
   paymentRepository.markPaid = async (input) => {
@@ -742,11 +758,12 @@ function paymentsSetup({ crmFails = false } = {}) {
   const app = createApp({
     orders,
     inventory,
+    inventoryMovement,
     crm,
     paymentRepository,
     payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
   });
-  return { app, orders, crm, pedidos, paymentRepository, inventory };
+  return { app, orders, crm, pedidos, paymentRepository, inventory, inventoryMovement };
 }
 
 async function seedOrder(setup, { metodoPago = 'tarjeta', key = 'pago-test-key' } = {}) {
@@ -755,6 +772,7 @@ async function seedOrder(setup, { metodoPago = 'tarjeta', key = 'pago-test-key' 
     customer: CUSTOMER,
     key,
     inventory: setup.inventory,
+    inventoryMovement: setup.inventoryMovement,
     orders: setup.orders,
     crm: setup.crm,
     // Mismo criterio que `postPedido`: con tarjeta el CRM se difiere al webhook.
@@ -870,6 +888,78 @@ test('endpoints: 401 sin sesión, 404 pedido ajeno, 409 método y estado, 201 y 
     assert.equal(paid.status, 409);
     assert.equal((await paid.json()).code, 'ORDER_NOT_PAYABLE');
   });
+});
+
+test('endpoints: post /pagos/stripe/session con reserva liberada responde 409 ORDER_RESERVATION_RELEASED', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await setup.inventoryMovement.release(pedido.id_pedido);
+
+  await withServer(t, setup.app, async base => {
+    const login = await loginAs(base);
+    const response = await postSession(base, login.token, { id_pedido: pedido.id_pedido });
+    assert.equal(response.status, 409);
+    const data = await response.json();
+    assert.equal(data.code, 'ORDER_RESERVATION_RELEASED');
+  });
+});
+
+test('endpoints: post /pagos/stripe/session re-reserva cuando la reserva no existe', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+
+  const missingMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: missingMovement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
+  });
+
+  await withServer(t, app, async base => {
+    const login = await loginAs(base);
+    const response = await postSession(base, login.token, { id_pedido: pedido.id_pedido });
+    assert.equal(response.status, 201);
+    const data = await response.json();
+    assert.equal(data.success, true);
+    assert.equal(data.session.sessionId, `cs_test_${pedido.id_pedido}`);
+  });
+});
+
+test('endpoints: post /pagos/stripe/session con sesión expirada responde 409 ORDER_EXPIRED y libera stock', async t => {
+  const setup = paymentsSetup();
+  const stockAntes = (await setup.inventory.get('lego-city-station')).stock;
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+
+  const paymentsExpirado = {
+    mode: 'fake',
+    async createCheckoutSession() { throw new Error('no debería abrir sesión'); },
+    async retrieveCheckoutSession() {
+      return { sessionId: 'cs_test_1', status: 'expired', url: null, paymentStatus: 'unpaid', amountTotal: null };
+    }
+  };
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: setup.inventoryMovement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: paymentsExpirado
+  });
+
+  await withServer(t, app, async base => {
+    const login = await loginAs(base);
+    const response = await postSession(base, login.token, { id_pedido: pedido.id_pedido });
+    assert.equal(response.status, 409);
+    const data = await response.json();
+    assert.equal(data.code, 'ORDER_EXPIRED');
+    const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+    assert.equal(pago.estado, 'expirada');
+  });
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
 });
 
 test('endpoints: el gateway recibe las líneas con nombre y el monto del servidor', async t => {
@@ -1091,7 +1181,7 @@ test('webhook: CRM caído deja el pago Pagada, el outbox pending y no falla', as
   assert.equal((await setup.orders.get(1, pedido.id_pedido)).event.status, 'pending');
 });
 
-test('webhook: descuenta stock en modo mock una sola vez al confirmar pago', async () => {
+test('webhook: completed pagado no descuenta stock ni llama a Inventario', async () => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
@@ -1099,30 +1189,138 @@ test('webhook: descuenta stock en modo mock una sola vez al confirmar pago', asy
   const producto = await setup.inventory.get('lego-city-station');
   const stockInicial = producto.stock;
 
-  const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
-  const inventoryMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
-
   const service = createStripeWebhookService({
     paymentRepository: setup.paymentRepository,
     orders: setup.orders,
     crm: setup.crm,
-    inventoryMovement
+    inventoryMovement: setup.inventoryMovement
   });
 
   const event = stripeEvent('checkout.session.completed');
   const first = await service.handleEvent(event);
   assert.equal(first.transitioned, true);
-  assert.equal((await first.inventorySync).status, 'mock');
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
+  assert.equal(first.inventorySync, null);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
 
-  // Replay del webhook: el stock NO vuelve a descontarse
+  // Replay del webhook: tampoco toca Inventario.
   const replay = await service.handleEvent(event);
   assert.equal(replay.transitioned, false);
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
+});
 
-  // Restaurar stock en memoria para no afectar otros tests del proceso
-  const { PRODUCTOS } = await import('../data/productosData.js');
-  PRODUCTOS.find(p => p.id === 'lego-city-station').stock = stockInicial;
+test('webhook: expired libera la reserva y devuelve el stock', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+  const stockAntes = stockTrasReservar + 2;
+
+  const service = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: setup.inventoryMovement
+  });
+
+  const expired = await service.handleEvent(stripeEvent('checkout.session.expired'));
+  assert.equal(expired.received, true);
+  const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+  assert.equal(pago.estado, 'expirada');
+  assert.equal(setup.pedidos[0].estado, 'Pendiente');
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
+});
+
+test('webhook: async_payment_failed libera la reserva y devuelve el stock', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+  const stockAntes = stockTrasReservar + 2;
+
+  const service = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: setup.inventoryMovement
+  });
+
+  const failed = await service.handleEvent(stripeEvent('checkout.session.async_payment_failed'));
+  assert.equal(failed.received, true);
+  const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+  assert.equal(pago.estado, 'fallida');
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
+});
+
+test('webhook: expired con pago ya pagada no libera la reserva', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+
+  const paidService = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: setup.inventoryMovement
+  });
+  const paid = await paidService.handleEvent(stripeEvent('checkout.session.completed'));
+  assert.equal(paid.transitioned, true);
+  const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+  assert.equal(pago.estado, 'pagada');
+
+  const expiredService = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: setup.inventoryMovement
+  });
+  const expired = await expiredService.handleEvent(stripeEvent('checkout.session.expired'));
+  assert.equal(expired.received, true);
+  const after = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+  assert.equal(after.estado, 'pagada');
+  // La venta ya se cobró: no se libera la reserva, el stock sigue retenido.
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar);
+});
+
+test('webhook: release falla responde 500 y el reintento con el servicio sano libera', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+
+  const failingMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  failingMovement.release = async () => { throw new Error('Inventario caído'); };
+
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: failingMovement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
+  });
+
+  await withServer(t, app, async base => {
+    const failed = await sendWebhook(base, stripeEvent('checkout.session.expired'));
+    assert.equal(failed.status, 500);
+    const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+    assert.equal(pago.estado, 'expirada');
+  });
+
+  // Segundo intento con el movimiento sano: la liberación procede y el stock vuelve.
+  const app2 = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: setup.inventoryMovement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
+  });
+  await withServer(t, app2, async base => {
+    const retried = await sendWebhook(base, stripeEvent('checkout.session.expired'));
+    assert.equal(retried.status, 200);
+  });
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar + 2);
 });
 
 test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/reserva y conflicto 409', async () => {
@@ -1146,7 +1344,7 @@ test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/
     return Response.json({ id_movimiento: 42, estado: 'PENDIENTE' }, { status: 201 });
   });
 
-  const ok = await httpService.registerEgress({
+  const ok = await httpService.reserve({
     idPedido: '15',
     lineas: [{ id_producto: '7', cantidad: '2' }]
   });
@@ -1160,7 +1358,7 @@ test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/
 
   // 3. Rechaza slugs no numéricos en modo http antes de llamar a la red
   await assert.rejects(
-    () => httpService.registerEgress({ idPedido: 15, lineas: [{ id_producto: 'lego-city-station', cantidad: 1 }] }),
+    () => httpService.reserve({ idPedido: 15, lineas: [{ id_producto: 'lego-city-station', cantidad: 1 }] }),
     /entero positivo/
   );
 
@@ -1172,8 +1370,82 @@ test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/
   }, async () => Response.json({ statusCode: 409, message: 'Stock insuficiente' }, { status: 409 }));
 
   await assert.rejects(
-    () => conflictService.registerEgress({ idPedido: 16, lineas: [{ id_producto: 7, cantidad: 99 }] }),
-    { status: 503 }
+    () => conflictService.reserve({ idPedido: 16, lineas: [{ id_producto: 7, cantidad: 99 }] }),
+    { status: 409, code: 'STOCK_UNAVAILABLE' }
   );
   assert.equal(conflictService.history.at(-1).status, 'out_of_stock_conflict');
+});
+
+test('inventoryMovement: reserve con 409 de pedido cancelado y lookup de reserva', async () => {
+  const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
+  const create = (fetchImpl) => createInventoryMovementService({
+    INVENTORY_MOVEMENT_MODE: 'http',
+    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_API_TOKEN: 'clave'
+  }, fetchImpl);
+
+  const released = create(async () => Response.json({ statusCode: 409, message: 'El pedido 16 fue cancelado; cree un pedido nuevo' }, { status: 409 }));
+  await assert.rejects(
+    () => released.reserve({ idPedido: 16, lineas: [{ id_producto: 7, cantidad: 1 }] }),
+    { status: 409, code: 'ORDER_RESERVATION_RELEASED' }
+  );
+
+  const ok = create(async () => Response.json({ id_movimiento: 156, estado: 'COMPLETADO' }, { status: 201 }));
+  assert.equal((await ok.reserve({ idPedido: 16, lineas: [{ id_producto: 7, cantidad: 1 }] })).status, 'reserved');
+
+  const lookup = create(async () => Response.json({ id_pedido: 16, id_movimiento: 156, estado: 'PENDIENTE', lineas: [{ id_producto: 7, cantidad: 1 }] }, { status: 200 }));
+  assert.equal((await lookup.getReservation(16)).estado, 'PENDIENTE');
+
+  const missing = create(async () => Response.json({}, { status: 404 }));
+  assert.equal(await missing.getReservation(16), null);
+
+  const broken = create(async () => new Response('', { status: 500 }));
+  await assert.rejects(broken.getReservation(16), { status: 503, code: 'INVENTORY_UNAVAILABLE' });
+});
+
+test('inventoryMovement: release 201, 404, 409, 401 y caída de Inventario', async () => {
+  const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
+  const create = (fetchImpl) => createInventoryMovementService({
+    INVENTORY_MOVEMENT_MODE: 'http',
+    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_API_TOKEN: 'clave'
+  }, fetchImpl);
+
+  const ok = create(async () => Response.json({ id_movimiento: 156, estado: 'COMPLETADO' }, { status: 201 }));
+  assert.equal((await ok.release(16)).status, 'released');
+
+  const missing = create(async () => Response.json({}, { status: 404 }));
+  assert.equal((await missing.release(16)).status, 'not_found');
+
+  const dispatched = create(async () => Response.json({ statusCode: 409 }, { status: 409 }));
+  assert.equal((await dispatched.release(16)).status, 'completed');
+
+  const unauthorized = create(async () => Response.json({ statusCode: 401, message: 'Unauthorized' }, { status: 401 }));
+  await assert.rejects(unauthorized.release(16), { status: 503, code: 'INVENTORY_UNAUTHORIZED' });
+
+  const broken = create(async () => new Response('', { status: 500 }));
+  await assert.rejects(broken.release(16), { status: 503, code: 'INVENTORY_UNAVAILABLE' });
+});
+
+test('inventoryMovement: mock reserva, libera y consulta estado', async () => {
+  const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
+  const { PRODUCTOS } = await import('../data/productosData.js');
+  const producto = PRODUCTOS.find((p) => p.id === 'lego-city-station');
+  const stockInicial = producto.stock;
+
+  const mockService = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+
+  const reserva = await mockService.reserve({ idPedido: 16, lineas: [{ id_producto: 'lego-city-station', cantidad: 2 }] });
+  assert.equal(reserva.status, 'reserved');
+  assert.equal((await mockService.getReservation(16)).estado, 'PENDIENTE');
+  assert.equal(producto.stock, stockInicial - 2);
+
+  const replay = await mockService.reserve({ idPedido: 16, lineas: [{ id_producto: 'lego-city-station', cantidad: 2 }] });
+  assert.equal((await mockService.getReservation(16)).estado, 'PENDIENTE');
+  assert.equal(producto.stock, stockInicial - 2);
+
+  const released = await mockService.release(16);
+  assert.equal(released.status, 'released');
+  assert.equal((await mockService.getReservation(16)).estado, 'ANULADO');
+  assert.equal(producto.stock, stockInicial);
 });

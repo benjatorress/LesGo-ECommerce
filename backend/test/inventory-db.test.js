@@ -88,3 +88,34 @@ test('modo postgres sin autorización de BD falla al crear el servicio', () => {
     /DB_ACCESS_ENABLED/
   );
 });
+
+test('el stock del catálogo no resta cantidad_reservada porque reservar ya mueve disponible', async () => {
+  let sql = '';
+  const pool = {
+    query: async (text) => {
+      sql = text;
+      return {
+        rows: [
+          {
+            id_producto: 10,
+            sku: '60494-1',
+            nombre_set: 'Set',
+            cant_piezas: 100,
+            activo: true,
+            nombre_tema: 'City',
+            precio_venta: '19990',
+            stock: 11
+          }
+        ]
+      };
+    }
+  };
+  const service = createInventoryService(
+    { INVENTORY_MODE: 'postgres', DB_ACCESS_ENABLED: 'true' },
+    fetch,
+    pool
+  );
+  const [product] = await service.list();
+  assert.equal(product.stock, 11);
+  assert.doesNotMatch(sql, /cantidad_reservada/);
+});

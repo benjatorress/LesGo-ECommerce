@@ -176,7 +176,7 @@ export const getPedidoDetalle = async (req, res) => {
 };
 
 export const postPedido = async (req, res) => {
-  const { inventory, orders, crm } = req.app.locals;
+  const { inventory, inventoryMovement, orders, crm } = req.app.locals;
   // Con tarjeta el CRM se difiere: lo sincroniza el webhook cuando el pago se
   // confirma, para no registrar pedidos que el cliente abandone.
   const pagoConTarjeta = req.body?.metodo_pago === 'tarjeta';
@@ -185,6 +185,7 @@ export const postPedido = async (req, res) => {
     customer: req.customer,
     key: req.get('Idempotency-Key'),
     inventory,
+    inventoryMovement,
     orders,
     crm,
     deferCrm: pagoConTarjeta

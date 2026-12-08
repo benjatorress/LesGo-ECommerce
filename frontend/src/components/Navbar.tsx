@@ -9,7 +9,7 @@ interface NavbarProps {
   setCurrentView: (view: ViewType) => void;
   cartCount: number;
   currentUser: Usuario | null;
-  onOpenAuth: (mode: 'login' | 'register') => void;
+  onOpenAuth: () => void;
   onLogout: () => void;
   onOpenVentasModal: () => void;
 }
@@ -148,16 +148,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           <>
             <button
               type="button"
-              className="register-btn"
-              onClick={() => onOpenAuth('register')}
-            >
-              Registrarse
-            </button>
-
-            <button
-              type="button"
               className="login-pill-btn"
-              onClick={() => onOpenAuth('login')}
+              onClick={onOpenAuth}
             >
               Iniciar Sesión
             </button>

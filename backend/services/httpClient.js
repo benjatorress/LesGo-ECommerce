@@ -1,9 +1,12 @@
 import { AppError } from '../lib/errors.js';
 
-export function createHttpClient({ timeout = 5000, token, fetchImpl = fetch } = {}) {
+export function createHttpClient({ timeout = 5000, token, fetchImpl = fetch, allowStatus = [] } = {}) {
   if (!Number.isInteger(Number(timeout)) || Number(timeout) <= 0) {
     throw new Error('Timeout inválido');
   }
+
+  const allowed = new Set((allowStatus ?? []).map(Number));
+
   return async function request(url, { method = 'GET', body, headers = {}, notFound = false } = {}) {
     try {
       const response = await fetchImpl(url, {
@@ -20,6 +23,12 @@ export function createHttpClient({ timeout = 5000, token, fetchImpl = fetch } = 
       });
       if (response.status === 404 && notFound) {
         return null;
+      }
+      // Los servicios de autenticación usan 401/423/429 como resultado de
+      // negocio, no como falla de transporte. Con allowStatus se obtiene
+      // { status, body } y el llamador decide la política.
+      if (allowed.has(response.status)) {
+        return { status: response.status, body: await response.json().catch(() => null) };
       }
       if (!response.ok) {
         throw new Error('HTTP externo');

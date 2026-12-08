@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
 import { mapCartLine } from '../repositories/cartRepository.js';
+import { createCartRepository } from '../repositories/cartRepository.js';
 import { issueSession } from '../services/sessionService.js';
 
 const line = (overrides = {}) => ({
@@ -13,6 +14,7 @@ const line = (overrides = {}) => ({
   cant_piezas: 754,
   producto_activo: true,
   precio_venta: '89990.00',
+  stock: 5,
   ...overrides
 });
 
@@ -127,4 +129,24 @@ test('DELETE /api/carrito: exige sesión y vacía el carrito del cliente de la s
     assert.equal((await borrar(base, employeeToken)).status, 403);
     assert.deepEqual(cleared, [2]);
   });
+});
+
+test('el carrito no resta cantidad_reservada al stock', async () => {
+  let sql = '';
+  const pool = {
+    query: async (text) => {
+      if (text.includes('ecom_carrito') && !text.includes('ecom_detalle_carrito')) {
+        return { rows: [{ id_carrito: 7 }] };
+      }
+      sql = text;
+      return { rows: [line({ stock: 11 })] };
+    }
+  };
+  const repo = createCartRepository(
+    { DB_ACCESS_ENABLED: 'true', DB_HOST: 'fake' },
+    pool
+  );
+  const { items } = await repo.getByCustomer(1);
+  assert.equal(items[0].product.stock, 11);
+  assert.doesNotMatch(sql, /cantidad_reservada/);
 });

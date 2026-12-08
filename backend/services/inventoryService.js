@@ -35,10 +35,7 @@ export function createInventoryService(env = process.env, fetchImpl = fetch, poo
   SELECT p.id_producto, p.sku, p.nombre_set, p.cant_piezas, p.activo,
          t.nombre_tema,
          c.precio_venta,
-         GREATEST(
-           COALESCE(s.cantidad_disponible, 0) - COALESCE(s.cantidad_reservada, 0),
-           0
-         ) AS stock
+         COALESCE(s.cantidad_disponible, 0) AS stock
   FROM inventario.inv_producto p
   JOIN inventario.inv_temas t ON t.id_tema = p.id_tema
   JOIN LATERAL (
@@ -51,8 +48,7 @@ export function createInventoryService(env = process.env, fetchImpl = fetch, poo
     LIMIT 1
   ) c ON TRUE
   LEFT JOIN LATERAL (
-    SELECT SUM(sb.cantidad_disponible) AS cantidad_disponible,
-           SUM(sb.cantidad_reservada) AS cantidad_reservada
+    SELECT COALESCE(SUM(sb.cantidad_disponible), 0) AS cantidad_disponible
     FROM inventario.inv_stock_bodega sb
     WHERE sb.id_producto = p.id_producto
   ) s ON TRUE

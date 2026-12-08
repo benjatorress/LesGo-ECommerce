@@ -1,6 +1,7 @@
 # Dependencies
 node_modules/
 */node_modules/
+backend/node_modules/
 .pnp
 .pnp.js
 pnpm-lock.yaml
@@ -56,6 +57,9 @@ venv/
 env/
 .venv/
 inspo
+
+# Internal plans (may contain credentials, handoff notes and drafts)
+docs/plans/
 
 graphify-out/
 

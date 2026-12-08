@@ -1,0 +1,78 @@
+.stock-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 60;
+}
+
+.stock-modal {
+  background: #fff;
+  border-radius: 12px;
+  max-width: 480px;
+  width: 100%;
+  padding: 20px;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.35);
+}
+
+.stock-modal h2 {
+  margin: 0 0 8px;
+  font-size: 1.25rem;
+}
+
+.stock-modal p {
+  margin: 0;
+  color: #475569;
+}
+
+.stock-modal-list {
+  list-style: none;
+  padding: 0;
+  margin: 14px 0;
+  display: grid;
+  gap: 8px;
+}
+
+.stock-modal-list li {
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.stock-modal-list strong {
+  font-size: 0.95rem;
+}
+
+.stock-modal-list span {
+  color: #475569;
+  font-size: 0.9rem;
+}
+
+.stock-modal-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 16px;
+}
+
+.stock-modal-actions .payment-action-btn {
+  border: none;
+  border-radius: 8px;
+  padding: 10px 16px;
+  background: #0f172a;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.stock-modal-actions .payment-action-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
