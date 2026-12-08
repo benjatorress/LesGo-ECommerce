@@ -13,16 +13,19 @@ import { createOrderRepository } from './repositories/orderRepository.js';
 import { createCartRepository } from './repositories/cartRepository.js';
 import { createPaymentRepository } from './repositories/paymentRepository.js';
 import { createCrmAdapter } from './services/crmService.js';
+import { createCrmIntentionAdapter } from './services/crmIntentionService.js';
 import { createStripeGateway } from './services/paymentService.js';
 import { createStripeWebhookService } from './services/stripeWebhookService.js';
 import { pedidoReadService } from './services/pedidosService.js';
 import { errorHandler } from './lib/errors.js';
+import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
 
 export function createApp({
   inventory,
   inventoryMovement,
   orders,
   crm,
+  crmIntention,
   carts,
   pedidoReader,
   payments,
@@ -42,6 +45,10 @@ export function createApp({
       : pedidoReadService
   );
   app.locals.crm = crm || createCrmAdapter();
+  const crmIntentionEnv = crmIntention
+    ? { ...process.env, CRM_INTENTION_MODE: crmIntention }
+    : process.env;
+  app.locals.crmIntention = createCrmIntentionAdapter(crmIntentionEnv);
   app.locals.carts = carts || createCartRepository();
   app.locals.payments = payments || createStripeGateway();
   app.locals.paymentRepository = paymentRepository || createPaymentRepository();
@@ -66,6 +73,7 @@ export function createApp({
     inventoryMovement: app.locals.inventoryMovement.mode,
     persistence: app.locals.orders.mode,
     crm: app.locals.crm.mode,
+    crmIntention: app.locals.crmIntention.mode,
     payments: app.locals.payments.mode,
     paymentPersistence: app.locals.paymentRepository.mode
   }));
@@ -76,6 +84,7 @@ export function createApp({
   app.use('/api/pedidos', pedidosRoutes);
   app.use('/api/reclamos', reclamosRoutes);
   app.use('/api/pagos', pagosRoutes);
+  app.use('/api/crm', crmIntentionRoutes);
   app.use((req, res) => res.status(404).json({ success: false, message: 'Ruta no encontrada.' }));
   app.use(errorHandler);
   return app;
