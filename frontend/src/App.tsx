@@ -13,7 +13,7 @@ import { AuthModal } from './components/AuthModal';
 import { InfoModal } from './components/InfoModal';
 import { VentasModal } from './components/VentasModal';
 import type { Product } from './data/products';
-import { getSession, clearSession, getCarritoApi, type Usuario } from './services/api';
+import { getSession, clearSession, getCarritoApi, addCarritoItemApi, type Usuario } from './services/api';
 import { crearPedidoApi } from './services/pedidosApi';
 import { crearSesionPagoApi, redirigirAStripe } from './services/pagosApi';
 import { registrarIntencionCompraApi } from './services/crmIntentionApi';
@@ -25,15 +25,20 @@ import './App.css';
 export function App() {
   const { view: currentView, productId, navigate: setCurrentView, closeProduct } = useNavigation();
   const [selectedCatalogCategory, setSelectedCatalogCategory] = useState<string>('all');
-  const [authModal, setAuthModal] = useState<'login' | 'register' | null>(null);
+  const [authModal, setAuthModal] = useState<'login' | null>(null);
   const [infoModal, setInfoModal] = useState<'nosotros' | 'contacto' | null>(null);
   const [ventasModalOpen, setVentasModalOpen] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
+  const [pendingCartAction, setPendingCartAction] = useState<{
+    product?: Product;
+    quantity: number;
+    mode: 'add' | 'buyNow' | 'checkout';
+  } | null>(null);
 
   // Estado de usuario autenticado (cargado de LocalStorage si existe)
   const [currentUser, setCurrentUser] = useState<Usuario | null>(() => getSession().usuario);
 
-  const { cartItems, totalItems, addToCart, updateQuantity, removeItem, replaceCart, clearCart } = useCart();
+  const { cartItems, totalItems, addToCart, updateQuantity, removeItem, replaceCart, mergeCart, clearCart } = useCart();
 
   const showNotification = (msg: string) => {
     setNotification(msg);
@@ -49,9 +54,28 @@ export function App() {
     if (customerId === undefined || !token) return;
     const controller = new AbortController();
     getCarritoApi(token, controller.signal)
-      .then(replaceCart)
-      .catch(error => {
+      .then((dbItems) => {
+        const local = JSON.parse(localStorage.getItem('lesgo_cart') || '[]');
+        const merged = mergeCart(Array.isArray(local) ? local : [], dbItems);
+        replaceCart(merged);
+        // Persist the merged cart so it survives future loads.
+        const t = getSession().token;
+        if (t) {
+          merged.forEach((item) => {
+            addCarritoItemApi(t, item.product.id, item.quantity).catch(() => {});
+          });
+        }
+      })
+      .catch((error) => {
         if (controller.signal.aborted) return;
+        const msg = error instanceof Error ? error.message : '';
+        if (msg.includes('401') || msg.includes('HTTP 401')) {
+          clearSession();
+          setCurrentUser(null);
+          setAuthModal('login');
+          showNotification('Tu sesión expiró. Inicia sesión nuevamente.');
+          return;
+        }
         console.warn('No se pudo cargar el carrito guardado:', error);
         showNotification('No se pudo cargar tu carrito guardado.');
       });
@@ -59,13 +83,39 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customerId]);
 
-  const handleLoginSuccess = (usuario: Usuario) => {
+  const handleLoginSuccess = (usuario: Usuario, token?: string) => {
     setCurrentUser(usuario);
     if (usuario.tipo === 'empleado') {
       showNotification(`¡Bienvenido(a) ${usuario.nombre}! Acceso habilitado al Módulo de Ventas ERP.`);
-    } else {
-      showNotification(`¡Bienvenido(a) ${usuario.nombre}! Has iniciado sesión en la tienda LesGo.`);
+      setPendingCartAction(null);
+      return;
     }
+    showNotification(`¡Bienvenido(a) ${usuario.nombre}! Has iniciado sesión en la tienda LesGo.`);
+
+    // Orquestación: cargar carrito BD, fusionar con el local, persistir y reproducir la acción pendiente.
+    const t = token || getSession().token;
+    const pending = pendingCartAction;
+    setPendingCartAction(null);
+    if (!t) return;
+    getCarritoApi(t)
+      .then((dbItems) => {
+        const local = JSON.parse(localStorage.getItem('lesgo_cart') || '[]');
+        const merged = mergeCart(Array.isArray(local) ? local : [], dbItems);
+        replaceCart(merged);
+        merged.forEach((item) => {
+          addCarritoItemApi(t, item.product.id, item.quantity).catch(() => {});
+        });
+        // Replay pending action after merge.
+        if (pending?.mode === 'add' && pending.product) {
+          const added = addToCart(pending.product, pending.quantity);
+          if (added) showNotification(`"${pending.product.name}" añadido al carrito`);
+        } else if (pending?.mode === 'buyNow' && pending.product) {
+          if (addToCart(pending.product, pending.quantity)) setCurrentView('cart');
+        } else if (pending?.mode === 'checkout' && merged.length > 0) {
+          setCurrentView('checkout');
+        }
+      })
+      .catch(() => {});
   };
 
   const handleLogout = () => {
@@ -78,6 +128,11 @@ export function App() {
   };
 
   const handleAddToCartWithNotification = (product: Product, quantity: number = 1) => {
+    if (!currentUser || currentUser.tipo !== 'cliente') {
+      setPendingCartAction({ product, quantity, mode: 'add' });
+      setAuthModal('login');
+      return false;
+    }
     const added = addToCart(product, quantity);
     if (!added) return false;
     showNotification(`"${product.name}" (${quantity > 1 ? `${quantity}x` : '1x'}) añadido al carrito`);
@@ -85,6 +140,11 @@ export function App() {
   };
 
   const handleBuyNow = (product: Product, quantity: number = 1) => {
+    if (!currentUser || currentUser.tipo !== 'cliente') {
+      setPendingCartAction({ product, quantity, mode: 'buyNow' });
+      setAuthModal('login');
+      return false;
+    }
     if (handleAddToCartWithNotification(product, quantity)) {
       setCurrentView('cart');
       return true;
@@ -98,6 +158,11 @@ export function App() {
   };
 
   const handleCheckout = () => {
+    if (!currentUser || currentUser.tipo !== 'cliente') {
+      setPendingCartAction({ quantity: 1, mode: 'checkout' });
+      setAuthModal('login');
+      return;
+    }
     if (cartItems.length) setCurrentView('checkout');
   };
 
@@ -154,7 +219,7 @@ export function App() {
         setCurrentView={setCurrentView}
         cartCount={totalItems}
         currentUser={currentUser}
-        onOpenAuth={(mode) => setAuthModal(mode)}
+        onOpenAuth={() => setAuthModal('login')}
         onLogout={handleLogout}
         onOpenVentasModal={() => setVentasModalOpen(true)}
       />
@@ -216,7 +281,11 @@ export function App() {
         )}
 
         {currentView === 'checkout' && (
-          <CheckoutView onBack={() => setCurrentView('cart')} onConfirm={handleConfirmOrder} />
+          <CheckoutView
+            onBack={() => setCurrentView('cart')}
+            onConfirm={handleConfirmOrder}
+            currentUser={currentUser}
+          />
         )}
 
         {currentView === 'checkout-success' && (
@@ -256,10 +325,17 @@ export function App() {
       {/* Modales de Autenticación */}
       {authModal && (
         <AuthModal
-          mode={authModal}
           onClose={() => setAuthModal(null)}
-          onSwitchMode={(mode) => setAuthModal(mode)}
           onLoginSuccess={handleLoginSuccess}
+          message={
+            pendingCartAction?.mode === 'add'
+              ? 'Inicia sesión para agregar productos al carrito.'
+              : pendingCartAction?.mode === 'buyNow'
+              ? 'Inicia sesión para comprar este producto.'
+              : pendingCartAction?.mode === 'checkout'
+              ? 'Inicia sesión para completar tu compra.'
+              : undefined
+          }
         />
       )}
 

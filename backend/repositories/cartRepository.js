@@ -28,10 +28,27 @@ const CLEAR_CART_SQL = `
   WHERE id_carrito = (${LATEST_CART_FILTER})
   RETURNING id_detalle_car`;
 
+const CREATE_CART_SQL = `
+  INSERT INTO ecommerce_ventas.ecom_carrito (id_cliente, fecha_creacion)
+  VALUES ($1, NOW())
+  RETURNING id_carrito`;
+
+const UPSERT_LINE_SQL = `
+  INSERT INTO ecommerce_ventas.ecom_detalle_carrito (id_carrito, id_producto, cantidad)
+  VALUES ($1, $2, $3)
+  ON CONFLICT (id_carrito, id_producto) DO UPDATE SET cantidad = EXCLUDED.cantidad
+  RETURNING id_detalle_car, id_producto, cantidad`;
+
+const DELETE_LINE_SQL = `
+  DELETE FROM ecommerce_ventas.ecom_detalle_carrito
+  WHERE id_carrito = $1 AND id_producto = $2
+  RETURNING id_detalle_car`;
+
 const CART_LINES_SQL = `
   SELECT d.id_detalle_car, d.id_producto, d.cantidad,
          p.sku, p.nombre_set, p.cant_piezas, p.activo AS producto_activo,
-         cat.precio_venta
+         cat.precio_venta,
+         COALESCE(st.stock, 0) AS stock
   FROM ecommerce_ventas.ecom_detalle_carrito d
   LEFT JOIN inventario.inv_producto p ON p.id_producto = d.id_producto
   LEFT JOIN LATERAL (
@@ -41,6 +58,11 @@ const CART_LINES_SQL = `
     ORDER BY c.id_catalogo DESC
     LIMIT 1
   ) cat ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT COALESCE(SUM(sb.cantidad_disponible), 0) AS stock
+    FROM inventario.inv_stock_bodega sb
+    WHERE sb.id_producto = d.id_producto
+  ) st ON TRUE
   WHERE d.id_carrito = $1
   ORDER BY d.id_detalle_car`;
 
@@ -70,12 +92,14 @@ export function mapCartLine(row) {
       theme: '',
       age: '',
       image: '/product-placeholder.svg',
-      stock: Math.max(MAX_QUANTITY_PER_LINE, row.cantidad)
+      stock: Number.isSafeInteger(Number(row.stock)) && Number(row.stock) >= 0
+      ? Number(row.stock)
+      : 0
     }
   };
 }
 
-export function createCartRepository(env = process.env) {
+export function createCartRepository(env = process.env, poolOverride = null) {
   if (env.DB_ACCESS_ENABLED !== 'true' || !env.DB_HOST) {
     return {
       mode: 'mock',
@@ -87,12 +111,19 @@ export function createCartRepository(env = process.env) {
       },
       async clearByCustomer() {
         return 0;
+      },
+      async addItem() {
+        return null;
+      },
+      async removeItem() {
+        return 0;
       }
     };
   }
   
   let poolPromise;
-  const getPool = () => {
+  const getPool = async () => {
+    if (poolOverride) return poolOverride;
     poolPromise ||= import('../config/db.js').then(module => module.pool);
     return poolPromise;
   };
@@ -156,6 +187,47 @@ export function createCartRepository(env = process.env) {
         }
         console.error('Error vaciando el carrito:', error.code, error.message);
         throw new AppError(503, 'CART_UNAVAILABLE', 'No se pudo vaciar el carrito.');
+      }
+    },
+    /** Agrega o actualiza la cantidad de un producto en el carrito más reciente del cliente. */
+    async addItem(customerId, productId, quantity) {
+      try {
+        const pool = await getPool();
+        const cart = (await pool.query(LATEST_CART_SQL, [customerId])).rows[0];
+        let cartId = cart ? cart.id_carrito : null;
+        if (!cartId) {
+          cartId = (await pool.query(CREATE_CART_SQL, [customerId])).rows[0].id_carrito;
+        }
+        const { rows } = await pool.query(UPSERT_LINE_SQL, [cartId, productId, quantity]);
+        return rows[0] || null;
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error;
+        }
+        if (error.code === '22P02') {
+          return null;
+        }
+        console.error('Error agregando al carrito:', error.code, error.message);
+        throw new AppError(503, 'CART_UNAVAILABLE', 'No se pudo agregar al carrito.');
+      }
+    },
+    /** Elimina un producto del carrito más reciente del cliente. */
+    async removeItem(customerId, productId) {
+      try {
+        const pool = await getPool();
+        const cart = (await pool.query(LATEST_CART_SQL, [customerId])).rows[0];
+        if (!cart) return 0;
+        const { rows } = await pool.query(DELETE_LINE_SQL, [cart.id_carrito, productId]);
+        return rows.length;
+      } catch (error) {
+        if (error instanceof AppError) {
+          throw error;
+        }
+        if (error.code === '22P02') {
+          return 0;
+        }
+        console.error('Error eliminando del carrito:', error.code, error.message);
+        throw new AppError(503, 'CART_UNAVAILABLE', 'No se pudo eliminar del carrito.');
       }
     }
   };

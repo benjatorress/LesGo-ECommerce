@@ -158,3 +158,45 @@ LIMIT 5;
 - Si una clave se filtra, se **rota** (Dashboard → endpoint → *Roll secret*, o
   API keys → roll) y se actualiza el entorno.
 - El modo `fake` permite que los tests corran sin claves reales ni red.
+
+## Catálogo desde la API de Inventario (`catalog-http`)
+
+`INVENTORY_MODE=catalog-http` arma `GET /api/productos` con:
+
+1. `GET {INVENTORY_API_URL}{INVENTORY_CATALOG_PATH}` → productos activos con
+   `cantidad_disponible` (incluye los que están en 0).
+2. `SELECT id_producto, precio_venta FROM ecommerce_ventas.ecom_catalogo`
+   (solo `activo` y `precio_venta > 0`, gana el `id_catalogo` más alto).
+3. Merge en memoria: Inventario aporta id, nombre, SKU, tema, piezas, imagen y
+   stock; e-commerce aporta el precio. Los productos sin precio activo no se
+   muestran.
+
+Si Inventario o la BD fallan, la respuesta es `503 INVENTORY_UNAVAILABLE` y el
+frontend limpia el catálogo; no hay fixtures de respaldo. Todo el trabajo tiene
+un tope de `INVENTORY_CATALOG_BUDGET_MS` (10 s por defecto); el frontend aborta
+la consulta a los 12 s.
+
+| Variable | Ejemplo | Para qué |
+|---|---|---|
+| `INVENTORY_API_URL` | `http://localhost:3000` | Origen del backend de Inventario. Sin `/api/v1`. |
+| `INVENTORY_CATALOG_PATH` | `/api/v1/productos/catalogo` | Listado público con stock. |
+| `INVENTORY_DETAIL_PATH` | `/api/v1/productos/{id}` | Detalle; debe contener `{id}`. |
+| `INVENTORY_CATALOG_BUDGET_MS` | `10000` | Tope total del catálogo (Inventario + precios). |
+| `DB_ACCESS_ENABLED` | `true` | Obligatorio: el precio se lee de `ecom_catalogo`. |
+
+`inventory.get()` en este modo acepta **solo id numérico de 32 bits** (`404`
+para un SKU o un id fuera de rango), porque el detalle de Inventario usa
+`ParseIntPipe`. El catálogo y el carrito siempre usan el id numérico. Un
+producto inactivo también responde `404`.
+
+Si Inventario no está disponible, agregar o actualizar un ítem del carrito
+responde `503` (no `404`); el pedido no se crea porque el checkout vuelve a
+validar el stock.
+
+En Docker, si Inventario corre en el host: `INVENTORY_API_URL=http://host.docker.internal:3000`.
+
+`INVENTORY_FIELD_MAP` no se usa en este modo: el contrato de
+`/productos/catalogo` es fijo.
+
+Rollback: `INVENTORY_MODE=postgres` vuelve a leer las tablas de Inventario
+directamente, sin depender de su API.

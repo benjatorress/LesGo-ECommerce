@@ -1,12 +1,12 @@
 import express from 'express';
-import { login, solicitarCambioPassword } from '../controllers/authController.js';
+import { login, loginCliente } from '../controllers/authController.js';
 
 const router = express.Router();
 
-// Ruta de inicio de sesión
+// Login legado (mock, con contraseña). Se conserva para tests y demo de Ventas ERP.
 router.post('/login', login);
 
-// Ruta para solicitar cambio/recuperación de contraseña
-router.post('/forgot-password', solicitarCambioPassword);
+// Login real de clientes: solo correo o RUT, contra master.cliente.
+router.post('/login-cliente', loginCliente);
 
 export default router;

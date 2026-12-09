@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
 import { mapCartLine } from '../repositories/cartRepository.js';
+import { createCartRepository } from '../repositories/cartRepository.js';
 import { issueSession } from '../services/sessionService.js';
+import { AppError } from '../lib/errors.js';
 
 const line = (overrides = {}) => ({
   id_detalle_car: 10,
@@ -13,6 +15,7 @@ const line = (overrides = {}) => ({
   cant_piezas: 754,
   producto_activo: true,
   precio_venta: '89990.00',
+  stock: 5,
   ...overrides
 });
 
@@ -127,4 +130,60 @@ test('DELETE /api/carrito: exige sesión y vacía el carrito del cliente de la s
     assert.equal((await borrar(base, employeeToken)).status, 403);
     assert.deepEqual(cleared, [2]);
   });
+});
+
+test('el carrito no resta cantidad_reservada al stock', async () => {
+  let sql = '';
+  const pool = {
+    query: async (text) => {
+      if (text.includes('ecom_carrito') && !text.includes('ecom_detalle_carrito')) {
+        return { rows: [{ id_carrito: 7 }] };
+      }
+      sql = text;
+      return { rows: [line({ stock: 11 })] };
+    }
+  };
+  const repo = createCartRepository(
+    { DB_ACCESS_ENABLED: 'true', DB_HOST: 'fake' },
+    pool
+  );
+  const { items } = await repo.getByCustomer(1);
+  assert.equal(items[0].product.stock, 11);
+  assert.doesNotMatch(sql, /cantidad_reservada/);
+});
+
+test('POST/PATCH carrito: Inventario no disponible responde 503, no 404', async () => {
+  const inventory = {
+    mode: 'catalog-http',
+    get: async () => {
+      throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No se pudo consultar Inventario.');
+    }
+  };
+  const carts = {
+    addItem: async () => ({ id_detalle_car: 1 }),
+    updateQuantity: async () => ({ id_detalle_car: 1 })
+  };
+  const server = createApp({ carts, inventory }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+  const token = issueSession({ id_cliente: 2, nombre: 'Felipe' });
+  const headers = { 'content-type': 'application/json', authorization: `Bearer ${token}` };
+  try {
+    const add = await fetch(`${base}/carrito/items`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ idProducto: '10', cantidad: 1 })
+    });
+    assert.equal(add.status, 503);
+    assert.equal((await add.json()).code, 'INVENTORY_UNAVAILABLE');
+
+    const patch = await fetch(`${base}/carrito/items/10`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ cantidad: 2 })
+    });
+    assert.equal(patch.status, 503);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

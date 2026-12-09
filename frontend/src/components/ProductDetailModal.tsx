@@ -86,10 +86,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 <span className="spec-label">Piezas</span>
                 <span className="spec-value">{product.pieces} pcs</span>
               </div>
-              <div className="detail-spec-item">
-                <span className="spec-label">Edad</span>
-                <span className="spec-value">{product.age}</span>
-              </div>
+              {product.age && (
+                <div className="detail-spec-item">
+                  <span className="spec-label">Edad</span>
+                  <span className="spec-value">{product.age}</span>
+                </div>
+              )}
               <div className="detail-spec-item">
                 <span className="spec-label">Código</span>
                 <span className="spec-value">#{product.code}</span>

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from './App';
 import { CartProvider } from './context/CartContext';
 import { PRODUCTS } from './data/products';
@@ -63,7 +63,7 @@ function iniciarSesionCliente() {
     id_cliente: 1,
     nombre: 'Valentina',
     nombre_completo: 'Valentina Soto',
-    rut: '20.345.678-9',
+    rut: '20.345.678-6',
     email: 'cliente@lesgo.cl',
     estado: 'activo',
     acceso_modulo_ventas: false
@@ -78,9 +78,10 @@ function montarCheckout() {
 }
 
 function completarFormulario() {
-  for (const label of ['Dirección de entrega', 'Comuna', 'Ciudad', 'Teléfono de contacto']) {
-    fireEvent.change(screen.getByLabelText(label), { target: { value: 'Datos prueba' } });
-  }
+  fireEvent.change(screen.getByLabelText('Dirección de entrega'), { target: { value: 'Av. Demo 123' } });
+  fireEvent.change(screen.getByLabelText('Comuna'), { target: { value: 'Santiago' } });
+  fireEvent.change(screen.getByLabelText('Ciudad'), { target: { value: 'Santiago' } });
+  fireEvent.change(screen.getByLabelText('Teléfono de contacto'), { target: { value: '912345678' } });
 }
 
 const cantidadEnCarrito = () => JSON.parse(localStorage.getItem('lesgo_cart') || '[]')[0]?.quantity;
@@ -123,10 +124,11 @@ describe('checkout con tarjeta', () => {
     expect(JSON.parse(String(initPedido!.body))).toEqual({
       items: [{ id_producto: product.id, cantidad: 2 }],
       envio: {
-        direccion_entrega: 'Datos prueba',
-        comuna_entrega: 'Datos prueba',
-        ciudad_entrega: 'Datos prueba',
-        telefono_contacto: 'Datos prueba'
+        rut: '20.345.678-6',
+        direccion_entrega: 'Av. Demo 123',
+        comuna_entrega: 'Santiago',
+        ciudad_entrega: 'Santiago',
+        telefono_contacto: '+56912345678'
       },
       metodo_pago: 'tarjeta',
       observaciones: ''
@@ -203,6 +205,104 @@ describe('checkout con tarjeta', () => {
     expect(screen.getByRole('button', { name: 'Pagar con tarjeta' }).hasAttribute('disabled')).toBe(false);
   });
 
+  it('muestra el modal bloqueante cuando el backend responde 409 STOCK_UNAVAILABLE al crear el pedido', async () => {
+    iniciarSesionCliente();
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
+      if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/pedidos') && init?.method === 'POST') {
+        return json(
+          {
+            success: false,
+            code: 'STOCK_UNAVAILABLE',
+            message: 'No hay stock suficiente para completar el pedido.',
+            details: { lineas: [{ id_producto: product.id, nombre: product.name, solicitado: 2, reservado: 0, disponible: 3 }] }
+          },
+         409
+        );
+      }
+      if (url.endsWith('/api/pagos/stripe/session')) return json({ success: false, message: 'No debería llamarse' }, 500);
+      return json({ success: false, message: `fetch inesperado: ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    montarCheckout();
+    completarFormulario();
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
+
+    const dialogo = await screen.findByRole('dialog');
+    expect(within(dialogo).getByText(product.name)).toBeTruthy();
+    expect(within(dialogo).getByText(/disponible 3/)).toBeTruthy();
+    const llamadas = fetchMock.mock.calls.map(([url]) => String(url));
+    expect(llamadas.some((url) => url.endsWith('/api/pagos/stripe/session'))).toBe(false);
+    expect(cantidadEnCarrito()).toBe(2);
+  });
+
+  it('muestra el modal bloqueante cuando el backend responde 409 STOCK_UNAVAILABLE al crear la sesión', async () => {
+    iniciarSesionCliente();
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
+      if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
+      if (url.endsWith('/api/pagos/stripe/session')) {
+        return json(
+          {
+            success: false,
+            code: 'STOCK_UNAVAILABLE',
+            message: 'No hay stock suficiente para completar el pedido.',
+            details: { lineas: [{ id_producto: product.id, nombre: product.name, solicitado: 2, reservado: 0, disponible: 3 }] }
+          },
+          409
+        );
+      }
+      return json({ success: false, message: `fetch inesperado: ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    montarCheckout();
+    completarFormulario();
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
+
+    const dialogo = await screen.findByRole('dialog');
+    expect(within(dialogo).getByText(/No hay stock suficiente/)).toBeTruthy();
+    expect(within(dialogo).getByText(/disponible 3/)).toBeTruthy();
+    expect(redirigirAStripe).not.toHaveBeenCalled();
+    expect(cantidadEnCarrito()).toBe(2);
+  });
+
+  it('con ORDER_EXPIRED muestra el mensaje y la siguiente confirmación genera una Idempotency-Key nueva', async () => {
+    iniciarSesionCliente();
+    const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
+      if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
+      if (url.endsWith('/api/pagos/stripe/session')) {
+        return json(
+          { success: false, code: 'ORDER_EXPIRED', message: 'La sesión de pago expiró y el stock fue liberado. Crea un pedido nuevo.' },
+          409
+        );
+      }
+      return json({ success: false, message: `fetch inesperado: ${url}` }, 500);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    montarCheckout();
+    completarFormulario();
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
+
+    expect(await screen.findByText(/expiró y liberó el stock/)).toBeTruthy();
+    expect(redirigirAStripe).not.toHaveBeenCalled();
+
+    const obtenerKeys = () =>
+      fetchMock.mock.calls
+        .map(([url, init]) => ({ url: String(url), headers: init?.headers as Record<string, string> | undefined }))
+        .filter((llamada) => llamada.url.endsWith('/api/pedidos') && llamada.headers?.['Idempotency-Key'] !== undefined)
+        .map((llamada) => llamada.headers!['Idempotency-Key']);
+    const primeraKey = obtenerKeys()[0];
+    expect(primeraKey).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
+    await waitFor(() => expect(obtenerKeys().length).toBe(2));
+    expect(obtenerKeys()[1]).not.toEqual(primeraKey);
+  });
+
   it('sin sesión de cliente abre el login y no llama al backend de pagos', async () => {
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
       () => json({ success: false, message: 'fetch inesperado' }, 500)
@@ -210,10 +310,7 @@ describe('checkout con tarjeta', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     montarCheckout();
-    completarFormulario();
-    fireEvent.click(screen.getByRole('button', { name: 'Pagar con tarjeta' }));
 
-    expect((await screen.findByRole('status')).textContent).toContain('Inicia sesión como cliente');
     expect(screen.getByRole('dialog')).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Iniciar Sesión' })).toBeTruthy();
     const llamadas = fetchMock.mock.calls.map(([url]) => String(url));

@@ -1,28 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { afterEach } from 'node:test';
+import { AppError } from '../lib/errors.js';
 import { createOrder, visualOrder } from '../services/orderService.js';
 import { createMockOrderRepository } from '../repositories/orderRepository.js';
 import { createPostgresOrderRepository } from '../repositories/postgresOrderRepository.js';
 import { createInventoryService } from '../services/inventoryService.js';
+import { createInventoryMovementService } from '../services/inventoryMovementService.js';
 import { createCrmAdapter } from '../services/crmService.js';
 import { createPedidoReadService } from '../services/pedidosService.js';
 import { createApp } from '../app.js';
+import { PRODUCTOS } from '../data/productosData.js';
 
-const customer = { id_cliente: 1, nombre: 'Cliente prueba', email: 'test@example.invalid' };
+const customer = { id_cliente: 1, nombre: 'Cliente prueba', email: 'test@example.invalid', rut: '12.345.678-5' };
 const body = () => ({
   items: [{ id_producto: 'lego-city-station', cantidad: 2 }],
   envio: {
     direccion_entrega: 'Calle 1',
-    comuna_entrega: 'Centro',
+    comuna_entrega: 'Antofagasta',
     ciudad_entrega: 'Antofagasta',
-    telefono_contacto: '123456789'
+    telefono_contacto: '+56 9 1234 5678',
+    rut: '12.345.678-5'
   },
   metodo_pago: 'tarjeta'
+});
+const stockOriginal = new Map(PRODUCTOS.map((p) => [p.id, p.stock]));
+afterEach(() => {
+  for (const producto of PRODUCTOS) {
+    producto.stock = stockOriginal.get(producto.id);
+  }
 });
 const dependencies = () => ({
   customer,
   key: 'test-key-123',
   inventory: createInventoryService({ INVENTORY_MODE: 'mock' }),
+  inventoryMovement: createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' }),
   orders: createMockOrderRepository({ pedidos: [], detalles: [] }),
   crm: createCrmAdapter({ CRM_MODE: 'mock' })
 });
@@ -32,12 +44,15 @@ test('pedido válido, precio adulterado ignorado, Pendiente y líneas recuperabl
   const payload = body();
   payload.items[0].precio_unitario = 1;
   payload.monto_total = 1;
+  const stockAntes = (await deps.inventory.get('lego-city-station')).stock;
   const result = await createOrder({ ...deps, body: payload });
   assert.equal(result.pedido.estado, 'Pendiente');
   assert.equal(result.pedido.monto_total, 179980);
   assert.equal(result.detalle[0].precio_unitario, 89990);
   assert.equal(result.crmStatus, 'mock');
   assert.equal((await deps.orders.get(1, result.pedido.id_pedido)).detalle.length, 1);
+  // La reserva al crear el pedido descuenta el stock en Inventario (modo mock).
+  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes - 2);
 });
 test('carrito vacío, cantidades inválidas, producto inexistente y stock insuficiente', async () => {
   for (const cantidad of [0, -1, 1.5, '2', null, 10001]) {
@@ -76,6 +91,66 @@ test('producto sin stock e Inventario caído impiden toda escritura', async () =
     await assert.rejects(createOrder({ ...deps, body: body() }));
     assert.equal((await deps.orders.list(1)).length, 0);
   }
+});
+
+test('stock insuficiente responde STOCK_UNAVAILABLE con detalle por línea', async () => {
+  const payload = body();
+  payload.items[0].cantidad = 6;
+  await assert.rejects(createOrder({ ...dependencies(), body: payload }), (error) => {
+    if (error.status !== 409 || error.code !== 'STOCK_UNAVAILABLE') return false;
+    assert.ok(Array.isArray(error.details?.lineas));
+    assert.equal(error.details.lineas[0].solicitado, 6);
+    assert.equal(error.details.lineas[0].disponible, 5);
+    return true;
+  });
+});
+
+test('si la reserva falla por stock, el pedido no queda persistido', async () => {
+  const deps = dependencies();
+  deps.inventoryMovement = {
+    mode: 'mock',
+    async reserve() {
+      throw new AppError(409, 'STOCK_UNAVAILABLE', 'Sin stock.', {
+        lineas: [{ id_producto: 'lego-city-station', solicitado: 2, reservado: 0, disponible: 0 }]
+      });
+    }
+  };
+  await assert.rejects(createOrder({ ...deps, body: body() }), { code: 'STOCK_UNAVAILABLE' });
+  assert.equal((await deps.orders.list(1)).length, 0);
+});
+
+test('si Inventario no responde, el pedido se conserva y el reintento reserva', async () => {
+  const deps = dependencies();
+  let caido = true;
+  deps.inventoryMovement = {
+    mode: 'mock',
+    async reserve(input) {
+      if (caido) throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'Caído.');
+      return { status: 'reserved', idPedido: input.idPedido };
+    }
+  };
+  await assert.rejects(createOrder({ ...deps, body: body() }), { status: 503 });
+  const pedido = (await deps.orders.list(1))[0];
+  assert.ok(pedido, 'el pedido se conserva para reintentar');
+  caido = false;
+  const replay = await createOrder({ ...deps, body: body() });
+  assert.equal(replay.pedido.id_pedido, pedido.id_pedido);
+  assert.equal(replay.replay, true);
+});
+
+test('un pedido liberado no se descarta y no se vuelve a reservar', async () => {
+  const deps = dependencies();
+  deps.inventoryMovement = {
+    mode: 'mock',
+    async reserve() {
+      throw new AppError(409, 'ORDER_RESERVATION_RELEASED', 'El pedido fue cancelado; crea un pedido nuevo.');
+    }
+  };
+  await assert.rejects(
+    createOrder({ ...deps, body: body() }),
+    (error) => error.code === 'ORDER_RESERVATION_RELEASED'
+  );
+  assert.equal((await deps.orders.list(1)).length, 1);
 });
 test('CRM HTTP envía datos de cliente, clave idempotente y distingue fallo', async () => {
   let received;
@@ -320,18 +395,6 @@ test('endpoints: sesión real emitida, POST/GET compartidos, acceso ajeno denega
   assert.equal(list.productos.length, 1);
   assert.equal(list.source, 'mock');
 
-  const syncCart = (quantity, productId = 'lego-city-station') => fetch(`${base}/carrito`, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      usuarioId: 'isolated-test-customer',
-      items: [{ product: { id: productId }, quantity }]
-    })
-  });
-  assert.equal((await syncCart(1)).status, 200);
-  assert.equal((await syncCart(6)).status, 409);
-  assert.equal((await syncCart(0)).status, 400);
-  assert.equal((await syncCart(1, 'missing')).status, 404);
 });
 
 test('createOrder: deferCrm no envía al CRM y deja el outbox en pending', async () => {

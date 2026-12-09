@@ -45,8 +45,9 @@ export const CartView: React.FC<CartViewProps> = ({
                 ? '/products/cart_item1.jpg' 
                 : '/products/cart_item2.jpg';
               
-              const isMaxStockReached = item.quantity >= item.product.stock;
+              const isMaxStockReached = item.quantity >= item.product.stock || item.product.stock <= 0;
               const isMinQuantityReached = item.quantity <= 1;
+              const isOutOfStock = item.product.stock <= 0;
 
               return (
                 <article key={item.product.id} className="cart-item-card">
@@ -65,6 +66,10 @@ export const CartView: React.FC<CartViewProps> = ({
                     <div className="cart-item-pill-top">
                       <span className="cart-item-title">{item.product.name}</span>
                       <span className="cart-item-code">Set #{item.product.code}</span>
+                      {isOutOfStock && <span className="cart-stock-badge agotado">Agotado</span>}
+                      {!isOutOfStock && item.quantity >= item.product.stock && (
+                        <span className="cart-stock-badge">Máximo {item.product.stock}</span>
+                      )}
                     </div>
 
                     {/* Píldora Inferior: Precio y Control de Cantidad */}
@@ -184,7 +189,7 @@ export const CartView: React.FC<CartViewProps> = ({
               type="button"
               className="payment-action-btn"
               onClick={onCheckout}
-              disabled={cartItems.length === 0}
+              disabled={cartItems.length === 0 || cartItems.some((i) => i.product.stock <= 0 || i.quantity > i.product.stock)}
             >
               <CreditCard size={18} />
               <span>Revisar pedido</span>

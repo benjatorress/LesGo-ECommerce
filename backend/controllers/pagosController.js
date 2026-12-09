@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
+import { enriquecerStock } from '../lib/stockErrors.js';
 
 const parseId = (value) => {
   if (typeof value === 'number') {
@@ -24,6 +25,42 @@ const lineasFromOrder = (stored) => {
     precio_unitario: Number(linea.precio_unitario)
   }));
 };
+
+/**
+ * Antes de cobrar: la reserva en Inventario debe seguir PENDIENTE. Si la
+ * reserva no existe (race con la liberación) se reintenta una sola vez; si está
+ * ANULADA el pedido liberó el stock y se pide uno nuevo.
+ */
+async function ensureReservation({ inventory, inventoryMovement, idPedido, stored }) {
+  if (!inventoryMovement || inventoryMovement.mode === 'disabled') {
+    return;
+  }
+  const reserva = await inventoryMovement.getReservation(idPedido);
+  if (reserva?.estado === 'ANULADO') {
+    throw new AppError(409, 'ORDER_RESERVATION_RELEASED', 'El pedido expiró y liberó el stock. Crea un pedido nuevo.');
+  }
+  if (reserva) {
+    return;
+  }
+  const lineas = (stored.detalle?.length ? stored.detalle : (stored.event?.payload?.items ?? [])).map(l => ({
+    id_producto: l.id_producto,
+    cantidad: Number(l.cantidad)
+  }));
+  if (!lineas.length) {
+    throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No se pudo verificar la reserva del pedido.');
+  }
+  try {
+    await inventoryMovement.reserve({ idPedido, lineas });
+  } catch (error) {
+    if (error.code === 'STOCK_UNAVAILABLE') {
+      const nombres = new Map(
+        (stored.event?.payload?.productos ?? []).map(p => [String(p.id_producto), p.nombre])
+      );
+      throw await enriquecerStock(error, lineas, nombres, inventory);
+    }
+    throw error;
+  }
+}
 
 /**
  * Decide qué hacer con un intento de pago que la BD considera abierto según el
@@ -55,7 +92,7 @@ async function revisarSesionAbierta(payments, sessionId) {
  * del body.
  */
 export const postStripeSession = async (req, res) => {
-  const { orders, payments, paymentRepository } = req.app.locals;
+  const { orders, payments, paymentRepository, inventory, inventoryMovement } = req.app.locals;
   const idCliente = req.customer.id_cliente;
   const idPedido = parseId(req.body?.id_pedido);
 
@@ -80,6 +117,8 @@ export const postStripeSession = async (req, res) => {
   if (pedido.estado !== 'Pendiente') {
     throw new AppError(409, 'ORDER_NOT_PAYABLE', 'El pedido no está pendiente de pago.');
   }
+
+  await ensureReservation({ inventory, inventoryMovement, idPedido, stored });
 
   const abierto = await paymentRepository.findOpenByOrder(idPedido);
   if (abierto) {
@@ -108,10 +147,18 @@ export const postStripeSession = async (req, res) => {
       // Cobro asincrónico en vuelo: crear otra sesión podría cobrar dos veces.
       throw new AppError(409, 'PAYMENT_IN_PROGRESS', 'El pago de este pedido está en proceso.');
     }
+    // Sesión inexistente/expirada en Stripe: cerrar el intento local y no abrir
+    // una nueva para un pedido que ya liberó el stock.
     await paymentRepository.markFailed({
       sessionId: abierto.stripe_session_id,
       estado: 'expirada'
     });
+    try {
+      await inventoryMovement?.release(idPedido);
+    } catch (error) {
+      console.error(`[pagos] No se pudo liberar la reserva del pedido ${idPedido}: ${error.message}`);
+    }
+    throw new AppError(409, 'ORDER_EXPIRED', 'La sesión de pago expiró y el stock fue liberado. Crea un pedido nuevo.');
   }
 
   const session = await payments.createCheckoutSession({

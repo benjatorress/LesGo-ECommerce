@@ -1,7 +1,21 @@
 import { createHash } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
+import { enriquecerStock, stockUnavailable } from '../lib/stockErrors.js';
+import {
+  isValidRut,
+  normalizeRut,
+  formatRut,
+  isValidPhoneCl,
+  normalizePhoneCl,
+  isValidComuna,
+  validateAddress,
+  validateCity
+} from '../utils/chileanValidation.js';
 
 const invalid = (message) => new AppError(400, 'INVALID_ORDER', message);
+const invalidRut = (message) => new AppError(400, 'INVALID_RUT', message);
+const invalidPhone = (message) => new AppError(400, 'INVALID_PHONE', message);
+const invalidComuna = (message) => new AppError(400, 'INVALID_COMUNA', message);
 // En modo postgres el id de producto es el entero de inventario.inv_producto.
 const numericIdPattern = /^\d+$/;
 const shippingFields = [
@@ -10,6 +24,7 @@ const shippingFields = [
   'ciudad_entrega',
   'telefono_contacto'
 ];
+const MAX_QUANTITY_PER_LINE = 99;
 
 // Estados internos de la BD → estados que entiende el frontend (y sus PASOS de
 // seguimiento). Los pedidos mock ya vienen con el estado visual en minúsculas,
@@ -46,6 +61,28 @@ function validateRequest(body, customer, key) {
     }
     order[name] = value.trim();
   }
+
+  // Validaciones específicas por campo.
+  const addressError = validateAddress(order.direccion_entrega);
+  if (addressError) throw invalid(addressError);
+  const cityError = validateCity(order.ciudad_entrega);
+  if (cityError) throw invalid(cityError);
+  if (!isValidComuna(order.comuna_entrega)) {
+    throw invalidComuna('La comuna no es válida.');
+  }
+  const normalizedPhone = normalizePhoneCl(order.telefono_contacto);
+  if (!normalizedPhone) {
+    throw invalidPhone('Ingresa un teléfono chileno de 9 dígitos (ej. +56 9 1234 5678).');
+  }
+  order.telefono_contacto = normalizedPhone;
+
+  // RUT de facturación: editable en checkout; si no viene, se usa el de la cuenta.
+  const rawRut = body.envio?.rut ?? customer.rut;
+  if (!isValidRut(rawRut)) {
+    throw invalidRut('El RUT no es válido. Revisa el dígito verificador.');
+  }
+  const rutContacto = formatRut(rawRut);
+
   if (!['tarjeta', 'transferencia'].includes(body.metodo_pago)) {
     throw invalid('Método de pago no admitido.');
   }
@@ -54,12 +91,12 @@ function validateRequest(body, customer, key) {
     throw invalid('Observaciones inválidas.');
   }
   order.metodo_pago = body.metodo_pago;
-  order.observaciones = body.observaciones || '';
+  order.observaciones = (body.observaciones || '').trim();
 
   const quantities = new Map();
   for (const item of body.items) {
     if (typeof item?.id_producto !== 'string' || !item.id_producto.trim() ||
-        !Number.isSafeInteger(item.cantidad) || item.cantidad <= 0 || item.cantidad > 10000) {
+        !Number.isSafeInteger(item.cantidad) || item.cantidad <= 0 || item.cantidad > MAX_QUANTITY_PER_LINE) {
       throw invalid('Producto o cantidad inválidos.');
     }
     const previousQuantity = quantities.get(item.id_producto) || 0;
@@ -67,7 +104,7 @@ function validateRequest(body, customer, key) {
   }
 
   const items = [...quantities].sort(([first], [second]) => first.localeCompare(second));
-  return { order, items };
+  return { order, items, rutContacto };
 }
 
 async function resolveLines(items, inventory, persistenceMode) {
@@ -87,7 +124,10 @@ async function resolveLines(items, inventory, persistenceMode) {
     canonicalIds.add(product.id);
 
     if (quantity > product.stock) {
-      throw new AppError(409, 'INSUFFICIENT_STOCK', `Stock insuficiente para ${product.name}.`);
+      throw stockUnavailable(
+        [{ id_producto: product.id, solicitado: quantity, reservado: 0, disponible: product.stock }],
+        new Map([[String(product.id), product.name]])
+      );
     }
     const unitPriceCents = Math.round(product.price * 100);
     if (!Number.isSafeInteger(unitPriceCents) || unitPriceCents < 0) {
@@ -113,8 +153,10 @@ async function resolveLines(items, inventory, persistenceMode) {
   return { lines, snapshots, total: totalCents / 100 };
 }
 
-export async function createOrder({ body, customer, key, inventory, orders, crm, deferCrm = false }) {
-  const { order, items } = validateRequest(body, customer, key);
+export async function createOrder({
+  body, customer, key, inventory, inventoryMovement, orders, crm, deferCrm = false
+}) {
+  const { order, items, rutContacto } = validateRequest(body, customer, key);
   const fingerprint = createHash('sha256')
     .update(JSON.stringify({ order, items }))
     .digest('hex');
@@ -133,6 +175,7 @@ export async function createOrder({ body, customer, key, inventory, orders, crm,
         email: customer.email,
         rut: customer.rut
       },
+      rut_contacto: rutContacto,
       envio: Object.fromEntries(shippingFields.map(name => [name, order[name]])),
       metodo_pago: order.metodo_pago,
       monto_total: order.monto_total,
@@ -141,6 +184,30 @@ export async function createOrder({ body, customer, key, inventory, orders, crm,
       productos: snapshots
     };
     result = await orders.create(order, lines, { key, fingerprint, payload });
+  }
+
+  const nombres = new Map(
+    (result.event?.payload?.productos ?? snapshots ?? [])
+      .map((p) => [String(p.id_producto), p.nombre])
+  );
+
+  try {
+    await inventoryMovement.reserve({
+      idPedido: result.pedido.id_pedido,
+      lineas: result.detalle.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad }))
+    });
+  } catch (error) {
+    // Solo se descarta una creación nueva. En un replay el pedido puede tener
+    // pagos o historia que no deben borrarse.
+    const descartable = ['STOCK_UNAVAILABLE', 'PRODUCT_NOT_FOUND'].includes(error.code);
+    if (descartable && !result.replay) {
+      await orders.discard(result.pedido.id_pedido);
+    }
+    if (error.code === 'STOCK_UNAVAILABLE') {
+      throw await enriquecerStock(error, result.detalle, nombres, inventory);
+    }
+    // 503 (Inventario caído) y 409 de pedido liberado: el pedido se conserva.
+    throw error;
   }
 
   if (result.event.fingerprint !== fingerprint) {

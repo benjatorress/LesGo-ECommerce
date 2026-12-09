@@ -1,5 +1,9 @@
-import Stripe from 'stripe';
+import { createRequire } from 'node:module';
 import { AppError } from '../lib/errors.js';
+
+// stripe se carga solo cuando PAYMENT_MODE === 'stripe', para no exigir la
+// dependencia cuando los pagos están deshabilitados (default).
+const requireStripe = createRequire(import.meta.url);
 
 // Monedas sin decimales. Hoy sólo se usa CLP; la lista queda explícita para no
 // repetir el error de multiplicar por 100 una moneda de cero decimales.
@@ -9,14 +13,22 @@ const ZERO_DECIMAL = new Set([
 
 // Stripe rechaza product_data.name de más de 250 caracteres.
 const PRODUCT_NAME_MAX = 250;
-// Las Checkout Sessions viven 30 minutos por defecto.
-const CHECKOUT_TTL_MS = 30 * 60 * 1000;
+// Vida por defecto de la Checkout Session: Stripe exige un mínimo de 30 min.
+const CHECKOUT_TTL_SECONDS = 30 * 60;
+const MAX_CHECKOUT_TTL_SECONDS = 24 * 60 * 60;
 
 /** Firma que acepta el modo `fake` para que los tests no necesiten red ni secretos. */
 export const FAKE_SIGNATURE = 'fake-signature';
 
 function trimTrailingSlash(value) {
   return String(value).replace(/\/+$/, '');
+}
+
+function checkoutTtlSeconds(env = {}) {
+  return Math.min(
+    MAX_CHECKOUT_TTL_SECONDS,
+    Math.max(CHECKOUT_TTL_SECONDS, Number(env.STRIPE_SESSION_TTL_SECONDS) || CHECKOUT_TTL_SECONDS)
+  );
 }
 
 function invalidAmount() {
@@ -127,7 +139,7 @@ export function createStripeGateway(env = process.env, stripeImpl = null) {
     throw new Error('Stripe requiere STRIPE_SECRET_KEY');
   }
 
-  const stripe = stripeImpl || (mode === 'stripe' ? new Stripe(env.STRIPE_SECRET_KEY) : null);
+  const stripe = stripeImpl || (mode === 'stripe' ? new (requireStripe('stripe'))(env.STRIPE_SECRET_KEY) : null);
   const defaultCurrency = env.STRIPE_CURRENCY || 'clp';
   const appBaseUrl = trimTrailingSlash(env.APP_BASE_URL || 'http://localhost:5173');
   const webhookSecret = env.STRIPE_WEBHOOK_SECRET;
@@ -156,10 +168,11 @@ export function createStripeGateway(env = process.env, stripeImpl = null) {
 
       if (mode === 'fake') {
         const sessionId = `cs_test_${idPedido}`;
+        const expiresAt = new Date((Math.floor(Date.now() / 1000) + checkoutTtlSeconds(env)) * 1000).toISOString();
         return {
           sessionId,
           url: `https://checkout.stripe.test/pay/${sessionId}`,
-          expiresAt: new Date(Date.now() + CHECKOUT_TTL_MS).toISOString(),
+          expiresAt,
           metadata
         };
       }
@@ -173,7 +186,8 @@ export function createStripeGateway(env = process.env, stripeImpl = null) {
         line_items: buildLineItems({ idPedido, lineas: input.lineas, monto: input.monto, currency }),
         success_url: input.successUrl
           || `${base}/?view=checkout-success&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: input.cancelUrl || `${base}/?view=checkout&pago=cancelado`
+        cancel_url: input.cancelUrl || `${base}/?view=checkout&pago=cancelado`,
+        expires_at: Math.floor(Date.now() / 1000) + checkoutTtlSeconds(env)
       };
       if (input.customerEmail) {
         params.customer_email = String(input.customerEmail);

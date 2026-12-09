@@ -1,5 +1,31 @@
 import { API_BASE_URL, getSession } from './api';
 
+export interface ApiErrorBody {
+  success?: boolean;
+  code?: string;
+  message?: string;
+  details?: unknown;
+}
+
+/**
+ * Error tipado que se propaga desde el backend: lleva el `code` de negocio
+ * (`STOCK_UNAVAILABLE`, `ORDER_EXPIRED`, ...) y el `details` enriquecido por línea
+ * para que la UI pueda mostrar el stock actual.
+ */
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  details?: unknown;
+
+  constructor(message: string, status: number, code?: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
 /**
  * Cliente HTTP mínimo compartido por los módulos de API que hablan con el
  * backend autenticado: inyecta el token de la sesión y normaliza los errores
@@ -20,9 +46,14 @@ export async function request(path: string, init?: RequestInit): Promise<Record<
     throw new Error('No se pudo conectar con el servidor. Inténtalo nuevamente.');
   }
 
-  const data = await res.json().catch(() => ({}));
+  const data = (await res.json().catch(() => ({}))) as ApiErrorBody;
   if (!res.ok || !data.success) {
-    throw new Error(data.message || `Error HTTP ${res.status}`);
+    throw new ApiError(
+      data.message || `Error HTTP ${res.status}`,
+      res.status,
+      data.code,
+      data.details
+    );
   }
-  return data;
+  return data as Record<string, unknown>;
 }

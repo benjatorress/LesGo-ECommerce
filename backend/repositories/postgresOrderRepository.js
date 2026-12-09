@@ -165,6 +165,24 @@ export function createPostgresOrderRepository(pool) {
     markCrm: (orderId, status) => withClient(client => client.query(
       'UPDATE ecommerce_ventas.ecom_pedido_outbox SET status=$2, updated_at=NOW() WHERE id_pedido=$1',
       [orderId, status]
-    ))
+    )),
+    async discard(orderId) {
+      return withClient(async (client) => {
+        await client.query('BEGIN');
+        try {
+          await client.query('DELETE FROM ecommerce_ventas.ecom_pedido_outbox WHERE id_pedido=$1', [orderId]);
+          await client.query('DELETE FROM ecommerce_ventas.ecom_detalle_pedido WHERE id_pedido=$1', [orderId]);
+          const { rowCount } = await client.query(
+            'DELETE FROM ecommerce_ventas.ecom_pedido WHERE id_pedido=$1',
+            [orderId]
+          );
+          await client.query('COMMIT');
+          return rowCount > 0;
+        } catch (error) {
+          await client.query('ROLLBACK');
+          throw error;
+        }
+      });
+    }
   };
 }

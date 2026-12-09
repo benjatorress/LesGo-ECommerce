@@ -1,6 +1,7 @@
 import type { CartItem } from '../data/products';
 
 export interface CheckoutForm {
+  rut: string;
   direccion_entrega: string;
   comuna_entrega: string;
   ciudad_entrega: string;

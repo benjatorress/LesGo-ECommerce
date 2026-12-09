@@ -1,8 +1,9 @@
 export class AppError extends Error {
-  constructor(status, code, message) {
+  constructor(status, code, message, details) {
     super(message);
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -14,7 +15,8 @@ export function errorHandler(error, req, res, next) {
     return res.status(error.status).json({
       success: false,
       code: error.code,
-      message: error.message
+      message: error.message,
+      ...(error.details !== undefined ? { details: error.details } : {})
     });
   }
 

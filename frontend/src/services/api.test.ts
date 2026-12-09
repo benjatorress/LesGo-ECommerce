@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { getProductosApi } from './api';
 import type { Product } from '../data/products';
 
+const conSignal = () => expect.objectContaining({ signal: expect.any(AbortSignal) });
+
 const apiProduct: Product = {
   id: '1',
   name: 'Downtown',
@@ -28,7 +30,7 @@ it('siempre consulta GET /api/productos y devuelve los productos del backend', a
   vi.stubGlobal('fetch', fetchMock);
 
   expect(await getProductosApi({ categoria: 'City', search: '60380' })).toEqual([apiProduct]);
-  expect(fetchMock).toHaveBeenCalledWith('/api/productos?categoria=City&search=60380');
+  expect(fetchMock).toHaveBeenCalledWith('/api/productos?categoria=City&search=60380', conSignal());
 });
 
 it('no usa datos locales cuando falla el servidor', async () => {
@@ -53,6 +55,25 @@ it('envía todos los filtros activos como query params', async () => {
   });
 
   expect(fetchMock).toHaveBeenCalledWith(
-    '/api/productos?min_precio=70000&max_precio=400000&min_piezas=100&max_piezas=2000&search=x'
+    '/api/productos?min_precio=70000&max_precio=400000&min_piezas=100&max_piezas=2000&search=x',
+    conSignal()
   );
+});
+
+it('aborta la consulta del catálogo a los 12 s', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetchMock = vi.fn().mockImplementation((_url, init) => new Promise((_, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason));
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const pending = getProductosApi();
+    const rejected = expect(pending).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(12_000);
+    await rejected;
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });
