@@ -86,3 +86,40 @@ export function normalizeDbProduct(row) {
     inventorySource: 'postgres'
   };
 }
+
+export function normalizeCatalogProduct(raw, price) {
+  const id = Number(raw?.id_producto);
+  const pieces = Number(raw?.cant_piezas);
+  const stock = Number(raw?.cantidad_disponible ?? 0);
+  const name = text(raw?.nombre_set);
+  const theme = text(raw?.tema?.nombre_tema);
+  const validId = Number.isInteger(id) && id > 0;
+  const validPrice = Number.isFinite(price) && price > 0;
+  const validPieces = Number.isInteger(pieces) && pieces >= 0;
+  const validStock = Number.isInteger(stock) && stock >= 0;
+  if (!validId || !name || !validPrice || !validPieces || !validStock) {
+    throw new AppError(502, 'INVENTORY_CONTRACT', 'Inventario devolvió datos de producto inválidos.');
+  }
+  const rawImage = raw?.url_imagen;
+  const image = imageUrl(rawImage) ? rawImage : '/product-placeholder.svg';
+  return {
+    id: String(id),
+    name,
+    price,
+    stock: raw?.activo === false ? 0 : stock,
+    category: theme,
+    categoria: theme,
+    theme,
+    code: text(raw?.sku),
+    pieces,
+    age: '',
+    description: '',
+    images: image === '/product-placeholder.svg' ? [] : [image],
+    image,
+    formattedPrice: `$${price.toLocaleString('es-CL')}`,
+    featured: false,
+    highlights: [],
+    specifications: {},
+    inventorySource: 'http'
+  };
+}

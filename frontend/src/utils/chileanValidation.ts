@@ -73,7 +73,11 @@ export function validateAddress(value: string | null | undefined): string | null
   if (v.length < 5) return 'La dirección es demasiado corta.';
   if (v.length > 250) return 'La dirección es demasiado larga.';
   if (!/[A-Za-zÁÉÍÓÚáéíóúÑñ]/.test(v)) return 'La dirección debe incluir texto.';
-  if (/[\u0000-\u001F\u007F]/.test(v)) return 'La dirección contiene caracteres no válidos.';
+  const hasControlChars = [...v].some((char) => {
+    const code = char.codePointAt(0);
+    return code !== undefined && (code < 32 || code === 127);
+  });
+  if (hasControlChars) return 'La dirección contiene caracteres no válidos.';
   return null;
 }
 

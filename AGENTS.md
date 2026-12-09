@@ -30,6 +30,11 @@ to other agents/teams — do not modify their code or schemas from here.
 - This module may have nested `AGENTS.md` files (e.g. per subproject). When working
   inside a subdirectory, read the closest one first and follow it.
 
+## Sibling modules (read-only from here)
+- `CRM-SisT2/` — CRM (clients, interactions, follow-ups). See its `AGENTS.md`.
+- `Proyecto-SI-2-inv/` — Inventario (product master, stock). See its `AGENTS.md`.
+- Other modules (RRHH, Logística, Compras, etc.) are not in this workspace.
+
 ## Skills — which one to use (load via `skill` tool when the task matches)
 | Situation | Skill to load |
 |---|---|

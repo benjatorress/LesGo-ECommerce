@@ -1,5 +1,17 @@
 import { CARRITOS_DB } from '../data/carritoData.js';
 import { MAX_QUANTITY_PER_LINE } from '../repositories/cartRepository.js';
+import { AppError } from '../lib/errors.js';
+
+const inventarioCaido = (error) => (
+  error instanceof AppError &&
+  (error.code === 'INVENTORY_UNAVAILABLE' || error.code === 'UPSTREAM_UNAVAILABLE')
+);
+
+const respuestaSinInventario = (res) => res.status(503).json({
+  success: false,
+  code: 'INVENTORY_UNAVAILABLE',
+  message: 'No se pudo validar el stock. Inténtalo más tarde.'
+});
 
 export const getCart = async (req, res) => {
   const { carrito, items, omitidos } = await req.app.locals.carts.getByCustomer(req.customer.id_cliente);
@@ -31,7 +43,9 @@ export const updateCartItem = async (req, res) => {
       });
     }
   } catch (error) {
-    // Si no se puede consultar inventario, dejamos que el repositorio responda.
+    if (inventarioCaido(error)) {
+      return respuestaSinInventario(res);
+    }
   }
 
   const item = await req.app.locals.carts.updateQuantity(req.customer.id_cliente, idProducto, cantidad);
@@ -63,6 +77,9 @@ export const addCartItem = async (req, res) => {
   try {
     product = await req.app.locals.inventory.get(idProducto);
   } catch (error) {
+    if (inventarioCaido(error)) {
+      return respuestaSinInventario(res);
+    }
     return res.status(404).json({ success: false, message: 'Producto no encontrado.' });
   }
   if ((product.stock ?? 0) <= 0) {

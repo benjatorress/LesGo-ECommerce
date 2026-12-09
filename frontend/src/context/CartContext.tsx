@@ -8,6 +8,7 @@ import {
   clearCarritoApi,
   getProductosApi
 } from '../services/api';
+import { MAX_QUANTITY_PER_LINE } from './cartConstants';
 
 interface CartContextType {
   cartItems: CartItem[];
@@ -25,9 +26,7 @@ interface CartContextType {
 
 const CartContext = createContext<CartContextType | undefined>(undefined);
 
-export const MAX_QUANTITY_PER_LINE = 99;
-
-const isValidCartItem = (item: any): item is CartItem => {
+const isValidCartItem = (item: CartItem): item is CartItem => {
   if (!item || typeof item !== 'object') return false;
   const p = item.product;
   if (!p || typeof p !== 'object') return false;
@@ -100,11 +99,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  const persistAdd = (productId: string, quantity: number) => {
+  const persistAdd = (productId: string, quantity: number, restore: () => void) => {
     const token = getSession().token;
     if (!token) return;
     addCarritoItemApi(token, productId, quantity).catch((error) => {
       console.warn('No se pudo guardar el producto en el carrito:', error);
+      restore();
       const reason = error instanceof Error ? error.message : 'sin conexión con el servidor';
       showToast(`No se pudo guardar el cambio en tu carrito: ${reason}`);
     });
@@ -142,10 +142,22 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return false;
     }
 
+    const previous = current ? { quantity: current.quantity, saved: Boolean(current.saved) } : null;
+    const restore = () => setCartItems((prev) => {
+      if (!previous) {
+        return prev.filter((item) => item.product.id !== product.id);
+      }
+      return prev.map((item) => (
+        item.product.id === product.id
+          ? { ...item, quantity: previous.quantity, saved: previous.saved }
+          : item
+      ));
+    });
+
     if (current?.saved) {
       persistQuantity(product.id, newQuantity, current.quantity);
     } else {
-      persistAdd(product.id, newQuantity);
+      persistAdd(product.id, newQuantity, restore);
     }
 
     setCartItems((prev) => {
@@ -217,40 +229,39 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const refreshCartStock = async (): Promise<string[]> => {
     const issues: string[] = [];
-    let products: Product[] = [];
     try {
-      products = await getProductosApi();
-    } catch (error) {
+      const products = await getProductosApi();
+      const byId = new Map(products.map((p) => [p.id, p]));
+
+      setCartItems((prev) => {
+        const next = prev.map((item) => {
+          const fresh = byId.get(item.product.id);
+          if (!fresh) {
+            issues.push(`${item.product.name}: ya no está disponible.`);
+            return { ...item, product: { ...item.product, stock: 0 } };
+          }
+          const updatedProduct = { ...item.product, price: fresh.price, stock: fresh.stock, formattedPrice: fresh.formattedPrice };
+          let quantity = item.quantity;
+          if (fresh.stock <= 0) {
+            issues.push(`${item.product.name}: agotado.`);
+          } else if (quantity > fresh.stock) {
+            quantity = fresh.stock;
+            issues.push(`${item.product.name}: ajustamos la cantidad a ${fresh.stock}.`);
+          }
+          if (quantity > MAX_QUANTITY_PER_LINE) {
+            quantity = Math.min(quantity, MAX_QUANTITY_PER_LINE);
+          }
+          return { ...item, product: updatedProduct, quantity };
+        });
+        return next;
+      });
+
+      setCartIssues(issues);
+      return issues;
+    } catch {
       setCartIssues(['No se pudo verificar el stock. El servidor lo validará al confirmar.']);
       return ['No se pudo verificar el stock. El servidor lo validará al confirmar.'];
     }
-    const byId = new Map(products.map((p) => [p.id, p]));
-
-    setCartItems((prev) => {
-      const next = prev.map((item) => {
-        const fresh = byId.get(item.product.id);
-        if (!fresh) {
-          issues.push(`${item.product.name}: ya no está disponible.`);
-          return { ...item, product: { ...item.product, stock: 0 } };
-        }
-        const updatedProduct = { ...item.product, price: fresh.price, stock: fresh.stock, formattedPrice: fresh.formattedPrice };
-        let quantity = item.quantity;
-        if (fresh.stock <= 0) {
-          issues.push(`${item.product.name}: agotado.`);
-        } else if (quantity > fresh.stock) {
-          quantity = fresh.stock;
-          issues.push(`${item.product.name}: ajustamos la cantidad a ${fresh.stock}.`);
-        }
-        if (quantity > MAX_QUANTITY_PER_LINE) {
-          quantity = Math.min(quantity, MAX_QUANTITY_PER_LINE);
-        }
-        return { ...item, product: updatedProduct, quantity };
-      });
-      return next;
-    });
-
-    setCartIssues(issues);
-    return issues;
   };
 
   const totalItems = cartItems.reduce((acc, item) => acc + item.quantity, 0);

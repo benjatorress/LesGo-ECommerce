@@ -98,7 +98,7 @@ export function CheckoutView({ onBack, onConfirm, currentUser }: Props) {
   const validateAll = (): boolean => {
     const next: FieldErrors = {};
     (['rut', 'direccion_entrega', 'comuna_entrega', 'ciudad_entrega', 'telefono_contacto'] as const).forEach((name) => {
-      const value = (form as any)[name] ?? '';
+      const value = (form as unknown as Record<string, string>)[name] ?? '';
       const err = validateField(name, value);
       if (err) next[name] = err;
     });

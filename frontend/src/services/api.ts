@@ -24,6 +24,8 @@ export interface ProductDetailResponse {
   producto: Product;
 }
 
+const CATALOG_TIMEOUT_MS = 12_000;
+
 /**
  * Catálogo real: siempre consulta GET /api/productos (sin fallback local).
  */
@@ -54,8 +56,11 @@ export async function getProductosApi(filters: FilterParams = {}): Promise<Produ
 
   const url = `${API_BASE_URL}/productos${queryParams.toString() ? `?${queryParams.toString()}` : ''}`;
 
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), CATALOG_TIMEOUT_MS);
+
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { signal: controller.signal });
     if (!res.ok) {
       throw new Error(`Error HTTP: ${res.status}`);
     }
@@ -66,6 +71,8 @@ export async function getProductosApi(filters: FilterParams = {}): Promise<Produ
     throw new Error('Respuesta de catálogo inválida.');
   } catch (error) {
     throw new Error(error instanceof Error ? error.message : 'No se pudo cargar el catálogo.', { cause: error });
+  } finally {
+    clearTimeout(timer);
   }
 }
 
