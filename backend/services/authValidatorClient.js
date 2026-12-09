@@ -1,5 +1,6 @@
 import { AppError } from '../lib/errors.js';
 import { createHttpClient, configuredUrl } from './httpClient.js';
+import { createCrmAuthValidatorClient } from './crmAuthValidatorClient.js';
 
 const DEFAULT_TIMEOUT_MS = 3000;
 const VALIDATE_PATH = 'api/v1/credenciales/validar';
@@ -100,4 +101,23 @@ export function createAuthValidatorClient(env = process.env, { fetchImpl } = {})
       return { approved: false, motivo: body.motivo ?? 'credenciales_invalidas', status };
     }
   };
+}
+
+/**
+ * Elige el validador según AUTH_VALIDATOR_MODE:
+ * - `crm`  -> login de clientes del CRM (CRM_AUTH_URL).
+ * - `http` -> validador externo del contrato anterior (AUTH_VALIDATOR_URL).
+ * - vacío  -> se comporta como `http`; sin URL queda deshabilitado.
+ */
+export function createConfiguredAuthValidator(env = process.env, { customers, fetchImpl } = {}) {
+  const mode = String(env.AUTH_VALIDATOR_MODE ?? '').trim().toLowerCase();
+
+  if (mode === 'crm') {
+    return createCrmAuthValidatorClient(env, {
+      customers,
+      ...(fetchImpl ? { fetchImpl } : {})
+    });
+  }
+
+  return createAuthValidatorClient(env, fetchImpl ? { fetchImpl } : {});
 }

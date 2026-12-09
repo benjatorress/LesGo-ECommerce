@@ -13,7 +13,7 @@ import { createOrderRepository } from './repositories/orderRepository.js';
 import { createCartRepository } from './repositories/cartRepository.js';
 import { createPaymentRepository } from './repositories/paymentRepository.js';
 import { createCustomerRepository } from './repositories/customerRepository.js';
-import { createAuthValidatorClient } from './services/authValidatorClient.js';
+import { createConfiguredAuthValidator } from './services/authValidatorClient.js';
 import { createCrmAdapter } from './services/crmService.js';
 import { createCrmIntentionAdapter } from './services/crmIntentionService.js';
 import { createStripeGateway } from './services/paymentService.js';
@@ -57,7 +57,9 @@ export function createApp({
   app.locals.payments = payments || createStripeGateway();
   app.locals.paymentRepository = paymentRepository || createPaymentRepository();
   app.locals.customers = customers || createCustomerRepository();
-  app.locals.authValidator = authValidator || createAuthValidatorClient();
+  app.locals.authValidator = authValidator || createConfiguredAuthValidator(process.env, {
+    customers: app.locals.customers
+  });
   app.locals.paymentWebhooks = createStripeWebhookService({
     paymentRepository: app.locals.paymentRepository,
     orders: app.locals.orders,

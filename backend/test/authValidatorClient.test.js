@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createAuthValidatorClient } from '../services/authValidatorClient.js';
+import { createAuthValidatorClient, createConfiguredAuthValidator } from '../services/authValidatorClient.js';
 import { AppError } from '../lib/errors.js';
 
 const ENV = {
@@ -105,4 +105,29 @@ test('en producción exige https', () => {
     () => createAuthValidatorClient({ ...ENV, NODE_ENV: 'production' }),
     /https/
   );
+});
+
+test('AUTH_VALIDATOR_MODE=crm usa el adaptador del CRM', () => {
+  const validator = createConfiguredAuthValidator(
+    {
+      AUTH_VALIDATOR_MODE: 'crm',
+      CRM_AUTH_URL: 'http://crm.local:3000',
+      CRM_AUTH_TIMEOUT_MS: '3000',
+      NODE_ENV: 'test'
+    },
+    { customers: { findByIdentifier: async () => [] } }
+  );
+
+  assert.equal(validator.mode, 'crm');
+  assert.equal(validator.url, 'http://crm.local:3000/api/auth/clientes/login');
+});
+
+test('sin AUTH_VALIDATOR_MODE conserva el validador HTTP anterior', () => {
+  const validator = createConfiguredAuthValidator(ENV);
+
+  assert.equal(validator.mode, 'http');
+});
+
+test('sin configuración queda deshabilitado', () => {
+  assert.equal(createConfiguredAuthValidator({}).mode, 'disabled');
 });

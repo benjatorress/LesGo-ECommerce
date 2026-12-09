@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createApp } from '../app.js';
 import { verifySession } from '../services/sessionService.js';
 import { AppError } from '../lib/errors.js';
+import { createCrmAuthValidatorClient } from '../services/crmAuthValidatorClient.js';
 
 const cliente = {
   id_cliente: 1001,
@@ -12,6 +13,154 @@ const cliente = {
   telefono: '+56 9 1111 1111',
   direccion: 'Av. Cuatro Esquinas 1420'
 };
+
+const clienteCrm = {
+  id_cliente: 1,
+  rut: '11.111.111-1',
+  nombre: 'Cliente Demo 1',
+  correo: 'cliente1@demo.cl',
+  telefono: '+56 9 1111 1111',
+  direccion: 'Av. Demo 1'
+};
+
+test('login-cliente: correo + contraseña válidos contra el CRM emiten token', async () => {
+  const customers = {
+    identifiers: [],
+    ids: [],
+    async findByIdentifier(args) {
+      customers.identifiers.push(args);
+      return [{ id_cliente: 1, nombre: 'Cliente Demo 1' }];
+    },
+    async findByIdCliente(id) {
+      customers.ids.push(id);
+      return id === 1 ? clienteCrm : null;
+    }
+  };
+
+  const authValidator = createCrmAuthValidatorClient(
+    {
+      CRM_AUTH_URL: 'http://crm.local:3000',
+      CRM_AUTH_TIMEOUT_MS: '3000',
+      NODE_ENV: 'test'
+    },
+    {
+      customers,
+      fetchImpl: async (url, options) => {
+        assert.equal(url, 'http://crm.local:3000/api/auth/clientes/login');
+        assert.deepEqual(JSON.parse(options.body), {
+          usuario: '1',
+          password: 'demo1234'
+        });
+        return {
+          status: 200,
+          ok: true,
+          json: async () => ({
+            accessToken: 'jwt-crm',
+            user: { id: 1, username: '1', idCliente: 1, tipo: 'cliente' }
+          })
+        };
+      }
+    }
+  );
+
+  await withServer({ customers, authValidator }, async (base) => {
+    const response = await login(base, {
+      identificador: 'cliente1@demo.cl',
+      password: 'demo1234'
+    });
+
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.success, true);
+    assert.ok(data.token);
+    assert.equal(data.usuario.id_cliente, 1);
+    assert.equal(data.usuario.email, 'cliente1@demo.cl');
+    assert.equal('password' in data.usuario, false);
+    assert.equal(JSON.stringify(data).includes('demo1234'), false);
+    assert.deepEqual(customers.identifiers, [{ correo: 'cliente1@demo.cl', rut: null }]);
+    assert.deepEqual(customers.ids, [1]);
+  });
+});
+
+test('login-cliente: RUT válido contra el CRM emiten token', async () => {
+  const customers = {
+    async findByIdentifier() {
+      return [{ id_cliente: 1, nombre: 'Cliente Demo 1' }];
+    },
+    async findByIdCliente(id) {
+      return id === 1 ? clienteCrm : null;
+    }
+  };
+
+  const authValidator = createCrmAuthValidatorClient(
+    {
+      CRM_AUTH_URL: 'http://crm.local:3000',
+      CRM_AUTH_TIMEOUT_MS: '3000',
+      NODE_ENV: 'test'
+    },
+    {
+      customers,
+      fetchImpl: async () => ({
+        status: 200,
+        ok: true,
+        json: async () => ({
+          accessToken: 'jwt-crm',
+          user: { id: 1, idCliente: 1 }
+        })
+      })
+    }
+  );
+
+  await withServer({ customers, authValidator }, async (base) => {
+    const response = await login(base, {
+      identificador: '11.111.111-1',
+      password: 'demo1234'
+    });
+
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.usuario.id_cliente, 1);
+  });
+});
+
+test('login-cliente: contraseña incorrecta en el CRM devuelve 401 sin token', async () => {
+  const customers = {
+    async findByIdentifier() {
+      return [{ id_cliente: 1, nombre: 'Cliente Demo 1' }];
+    },
+    async findByIdCliente() {
+      return clienteCrm;
+    }
+  };
+
+  const authValidator = createCrmAuthValidatorClient(
+    {
+      CRM_AUTH_URL: 'http://crm.local:3000',
+      CRM_AUTH_TIMEOUT_MS: '3000',
+      NODE_ENV: 'test'
+    },
+    {
+      customers,
+      fetchImpl: async () => ({
+        status: 401,
+        ok: false,
+        json: async () => ({ statusCode: 401, message: 'Credenciales de cliente inválidas' })
+      })
+    }
+  );
+
+  await withServer({ customers, authValidator }, async (base) => {
+    const response = await login(base, {
+      identificador: 'cliente1@demo.cl',
+      password: 'mala'
+    });
+
+    assert.equal(response.status, 401);
+    const data = await response.json();
+    assert.equal(data.reason, 'invalid_credentials');
+    assert.equal(data.token, undefined);
+  });
+});
 
 function fakeValidator(result) {
   const calls = [];
@@ -196,6 +345,17 @@ test('forgot-password ya no existe', async () => {
         body: JSON.stringify({ email: 'x@y.cl' })
       });
       assert.equal(response.status, 404);
+    }
+  );
+});
+
+test('health muestra el modo del validador configurado', async () => {
+  await withServer(
+    { customers: fakeCustomers(null), authValidator: { mode: 'crm' } },
+    async (base) => {
+      const response = await fetch(`${base}/api/health`);
+      const data = await response.json();
+      assert.equal(data.authValidator, 'crm');
     }
   );
 });
