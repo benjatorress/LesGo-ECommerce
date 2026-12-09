@@ -1,22 +1,7 @@
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { COMUNAS_CHILE } from '../data/comunasChile.js';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const comunasPath = join(__dirname, '..', '..', 'frontend', 'src', 'data', 'comunas-chile.json');
-
-let comunasSet = null;
-function loadComunas() {
-  if (comunasSet) return comunasSet;
-  try {
-    const raw = JSON.parse(readFileSync(comunasPath, 'utf8'));
-    const all = Object.values(raw).flat();
-    comunasSet = new Set(all.map((c) => String(c).trim()));
-  } catch {
-    comunasSet = new Set();
-  }
-  return comunasSet;
-}
+const comunasList = COMUNAS_CHILE.flatMap(({ comunas }) => comunas);
+const comunasSet = new Set(comunasList.map(comuna => String(comuna).trim()));
 
 export function normalizeRut(value) {
   return String(value ?? '').toUpperCase().replace(/[^0-9K]/g, '');
@@ -76,7 +61,7 @@ export function isValidPhoneCl(value) {
 export function isValidComuna(value) {
   const v = String(value ?? '').trim();
   if (!v) return false;
-  return loadComunas().has(v);
+  return comunasSet.has(v);
 }
 
 export function validateAddress(value) {
@@ -99,14 +84,11 @@ export function validateCity(value) {
 }
 
 export function comunasByRegion() {
-  const raw = JSON.parse(
-    (function () {
-      return readFileSync(comunasPath, 'utf8');
-    })()
+  return Object.fromEntries(
+    COMUNAS_CHILE.map(({ region, comunas }) => [region, comunas])
   );
-  return raw;
 }
 
 export function allComunas() {
-  return [...loadComunas()];
+  return [...comunasList];
 }
