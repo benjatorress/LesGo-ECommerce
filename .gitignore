@@ -61,3 +61,4 @@ graphify-out/
 
 # OpenCode local agent config (commands, session state)
 .opencode/
+/docs
