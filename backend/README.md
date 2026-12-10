@@ -31,6 +31,24 @@ Las variables de entorno se leen de `backend/.env` (cargado por
 
 ---
 
+## Inicio de sesión de empleados con RRHH
+
+El endpoint `POST /api/auth/login` reenvía las credenciales al `POST /auth/login`
+de RRHH y luego valida el acceso a Ventas con
+`GET /auth/modules/ventas/access`, usando el JWT emitido por RRHH. Solo si ambas
+comprobaciones tienen éxito se habilita el panel de métricas. No hay fallback a
+las cuentas mock de empleados; solo se mantiene el login demo de clientes en
+entornos no productivos. El endpoint real de clientes es independiente.
+
+Configura `RRHH_API_URL` con el origen de RRHH (por ejemplo,
+`http://localhost:3002` desde el host o `http://host.docker.internal:3002`
+desde el contenedor e-Commerce). `RRHH_AUTH_URL` permite sobreescribir ese
+origen solo para autenticación; ambos endpoints deben pertenecer a la misma
+instancia de RRHH. `RRHH_TIMEOUT_MS` y `RRHH_AUTH_TIMEOUT_MS` controlan sus
+tiempos máximos de espera.
+
+---
+
 ## Configuración de Stripe
 
 El cobro usa **Stripe Checkout alojado**: el backend crea una sesión, el

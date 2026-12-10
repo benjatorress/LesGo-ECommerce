@@ -188,8 +188,9 @@ function fakeCustomers(customer) {
   };
 }
 
-async function withServer({ customers, authValidator }, work) {
-  const server = createApp({ customers, authValidator }).listen(0, '127.0.0.1');
+async function withServer({ customers, authValidator, rrhhAuth }, work) {
+  const app = createApp({ customers, authValidator, rrhhAuth });
+  const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   try {
     await work(`http://127.0.0.1:${server.address().port}`);
@@ -318,19 +319,39 @@ test('login-cliente: caída del validador devuelve 503, nunca 401', async () => 
   });
 });
 
-test('el login legado del ERP sigue funcionando', async () => {
+test('el login de empleados valida credenciales y acceso a Ventas con RRHH', async () => {
+  const calls = [];
+  const rrhhAuth = {
+    async login(username, password) {
+      calls.push({ username, password });
+      return {
+        accessToken: 'jwt-rrhh',
+        user: {
+          employeeId: 42,
+          username: 'analista@lesgo.cl',
+          role: 'ANALISTA_VENTAS',
+          roles: ['ANALISTA_VENTAS']
+        }
+      };
+    }
+  };
+
   await withServer(
-    { customers: fakeCustomers(null), authValidator: { mode: 'disabled' } },
+    { customers: fakeCustomers(null), authValidator: { mode: 'disabled' }, rrhhAuth },
     async (base) => {
       const response = await fetch(`${base}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: 'vendedor@lesgo.cl', password: 'password123' })
+        body: JSON.stringify({ username: 'analista@lesgo.cl', password: 'password123' })
       });
       assert.equal(response.status, 200);
       const data = await response.json();
-      assert.ok(data.token);
+      assert.equal(data.token, 'jwt-rrhh');
       assert.equal(data.usuario.tipo, 'empleado');
+      assert.equal(data.usuario.id_empleado, 42);
+      assert.equal(data.usuario.roles[0], 'ANALISTA_VENTAS');
+      assert.equal(data.usuario.acceso_modulo_ventas, true);
+      assert.deepEqual(calls, [{ username: 'analista@lesgo.cl', password: 'password123' }]);
     }
   );
 });

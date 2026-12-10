@@ -84,7 +84,7 @@ export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) =>
               Ficha del Empleado Autenticado
             </span>
             <span style={{ fontSize: '12px', color: '#64748B', fontFamily: 'monospace' }}>
-              ID: {usuario.id_empleado || 'EMP-01'} | RUT: {usuario.rut}
+              ID empleado: {usuario.id_empleado ?? '—'}
             </span>
           </div>
 
@@ -94,12 +94,14 @@ export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) =>
               <strong style={{ color: '#0F172A' }}>{usuario.nombre_completo}</strong>
             </div>
             <div>
-              <span style={{ color: '#64748B', display: 'block', fontSize: '11.5px' }}>Correo Corporativo</span>
-              <strong style={{ color: '#0F172A' }}>{usuario.email}</strong>
+              <span style={{ color: '#64748B', display: 'block', fontSize: '11.5px' }}>
+                {usuario.email ? 'Correo corporativo' : 'Usuario RRHH'}
+              </span>
+              <strong style={{ color: '#0F172A' }}>{usuario.email || usuario.nombre}</strong>
             </div>
             <div>
-              <span style={{ color: '#64748B', display: 'block', fontSize: '11.5px' }}>Departamento ERP</span>
-              <strong style={{ color: '#0F172A' }}>Depto {usuario.id_departamento || 3} (Ventas & Distribución)</strong>
+              <span style={{ color: '#64748B', display: 'block', fontSize: '11.5px' }}>Roles RRHH</span>
+              <strong style={{ color: '#0F172A' }}>{usuario.roles?.join(', ') || usuario.role || 'Sin roles informados'}</strong>
             </div>
             <div>
               <span style={{ color: '#64748B', display: 'block', fontSize: '11.5px' }}>Estado en Sistema</span>
@@ -173,7 +175,7 @@ export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) =>
             lineHeight: '1.4'
           }}
         >
-          ℹ️ <strong>Permiso de rol validado:</strong> Este módulo ERP está restringido exclusivamente a usuarios de la tabla <code>empleados</code> con estado activo. Los usuarios de tipo <code>cliente</code> solo tienen acceso al catálogo y carrito de compra del E-Commerce.
+          <strong>Acceso validado por RRHH:</strong> Solo las cuentas activas autorizadas para Ventas pueden ver este panel. Las métricas mostradas son datos de demostración.
         </div>
 
         <button

@@ -48,6 +48,42 @@ it('inicia sesión con correo/RUT y contraseña', async () => {
   );
 });
 
+it('permite elegir el login de empleados y envía las credenciales al backend RRHH', async () => {
+  const empleado = {
+    ...usuario,
+    tipo: 'empleado',
+    id_empleado: 1,
+    email: 'vendedor@lesgo.cl',
+    acceso_modulo_ventas: true
+  };
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({
+    success: true,
+    message: 'ok',
+    token: 'payload.empleado',
+    usuario: empleado
+  }));
+  vi.stubGlobal('fetch', fetchMock);
+  const onLoginSuccess = vi.fn();
+
+  render(<AuthModal onClose={() => {}} onLoginSuccess={onLoginSuccess} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Empleados' }));
+  fireEvent.change(screen.getByLabelText(/usuario rrhh/i), {
+    target: { value: ' vendedor@lesgo.cl ' }
+  });
+  fireEvent.change(screen.getByLabelText(/contraseña/i), {
+    target: { value: 'password123' }
+  });
+  fireEvent.click(screen.getByRole('button', { name: /entrar al erp/i }));
+
+  await waitFor(() => expect(onLoginSuccess).toHaveBeenCalledWith(empleado, 'payload.empleado'));
+  expect(fetchMock).toHaveBeenCalledWith(
+    '/api/auth/login',
+    expect.objectContaining({
+      body: JSON.stringify({ username: 'vendedor@lesgo.cl', password: 'password123' })
+    })
+  );
+});
+
 it('muestra un mensaje genérico cuando las credenciales son inválidas', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(
     {

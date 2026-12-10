@@ -199,6 +199,8 @@ export interface Usuario {
   id_departamento?: number;
   fecha_ingreso?: string;
   estado: string;
+  role?: string;
+  roles?: string[];
   acceso_modulo_ventas: boolean;
 }
 
@@ -211,11 +213,13 @@ export type AuthFailureReason =
   | 'missing_fields'
   | 'invalid_field_length'
   | 'invalid_credentials'
+  | 'user_inactive'
   | 'account_locked'
   | 'too_many_attempts'
   | 'customer_not_provisioned'
   | 'validator_disabled'
   | 'directory_unavailable'
+  | 'access_denied'
   | 'auth_unavailable'
   | 'network_error'
   | 'unknown_error';
@@ -322,6 +326,81 @@ export async function loginApi(credentials: LoginCredentials): Promise<AuthRespo
 
     saveSession(data.token, data.usuario);
 
+    return {
+      success: true,
+      message: data.message || 'Inicio de sesión exitoso',
+      token: data.token,
+      usuario: data.usuario,
+      statusHttp: response.status
+    };
+  } catch {
+    return {
+      success: false,
+      message: 'No se pudo conectar con el servidor de autenticación.',
+      reason: 'network_error'
+    };
+  }
+}
+
+/**
+ * Login de empleados: POST /api/auth/login.
+ * El backend delega la autenticación y autorización del módulo a RRHH.
+ */
+export async function loginEmpleadoApi(credentials: LoginCredentials): Promise<AuthResponse> {
+  const username = credentials.identificador?.trim();
+  const password = credentials.password ?? '';
+
+  if (!username || !password) {
+    return {
+      success: false,
+      message: 'Ingresa tu usuario RRHH y contraseña.',
+      reason: 'missing_fields',
+      statusHttp: 400
+    };
+  }
+
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password })
+    });
+    const data = await response.json();
+
+    if (!response.ok) {
+      return {
+        success: false,
+        message: data.message || 'No se pudo iniciar sesión como empleado.',
+        reason: (data.reason as AuthFailureReason) || (
+          data.code === 'VENTAS_ACCESS_DENIED' ? 'access_denied'
+            : response.status === 401 ? 'invalid_credentials'
+              : response.status === 403 ? 'access_denied'
+                : response.status === 503 ? 'auth_unavailable'
+                  : 'unknown_error'
+        ),
+        statusHttp: response.status
+      };
+    }
+
+    if (!data.success || !data.token || !data.usuario) {
+      return {
+        success: false,
+        message: 'Respuesta de autenticación inválida.',
+        reason: 'unknown_error',
+        statusHttp: response.status
+      };
+    }
+
+    if (data.usuario.tipo !== 'empleado') {
+      return {
+        success: false,
+        message: 'Esta opción es solo para cuentas de empleado.',
+        reason: 'invalid_credentials',
+        statusHttp: response.status
+      };
+    }
+
+    saveSession(data.token, data.usuario);
     return {
       success: true,
       message: data.message || 'Inicio de sesión exitoso',
