@@ -1427,6 +1427,40 @@
   color: var(--lego-red);
 }
 
+.auth-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  background-color: var(--surface-subtle);
+}
+
+.auth-mode-button {
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.auth-mode-button.active {
+  background-color: #FFFFFF;
+  color: var(--text-main);
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-mode-button:focus-visible {
+  outline: 2px solid var(--lego-blue);
+  outline-offset: 2px;
+}
+
+.auth-mode-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
 .modal-form {
   display: flex;
   flex-direction: column;

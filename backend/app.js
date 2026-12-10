@@ -26,6 +26,7 @@ import { errorHandler } from './lib/errors.js';
 import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
 import postulacionesRoutes from './routes/postulacionesRoutes.js';
 import { createRrhhAdapter } from './services/rrhhService.js';
+import { createRrhhAuthAdapter } from './services/rrhhAuthService.js';
 
 export function createApp({
   inventory,
@@ -39,10 +40,11 @@ export function createApp({
   paymentRepository,
   customers,
   authValidator,
+  rrhh,
+  rrhhAuth,
   logistica,
   logisticaOrders,
-  logisticaIntegrationApiKey,
-  rrhh
+  logisticaIntegrationApiKey
 } = {}) {
   const app = express();
   app.locals.inventory = inventory || createInventoryService();
@@ -79,6 +81,7 @@ export function createApp({
     customers: app.locals.customers
   });
   app.locals.rrhh = rrhh || createRrhhAdapter(process.env);
+  app.locals.rrhhAuth = rrhhAuth || createRrhhAuthAdapter(process.env);
   app.locals.paymentWebhooks = createStripeWebhookService({
     paymentRepository: app.locals.paymentRepository,
     orders: app.locals.orders,

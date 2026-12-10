@@ -88,7 +88,7 @@ export function App() {
   const handleLoginSuccess = (usuario: Usuario, token?: string) => {
     setCurrentUser(usuario);
     if (usuario.tipo === 'empleado') {
-      showNotification(`¡Bienvenido(a) ${usuario.nombre}! Acceso habilitado al Módulo de Ventas ERP.`);
+      showNotification(`¡Bienvenido(a) ${usuario.nombre}! Acceso habilitado a las métricas de Ventas.`);
       setPendingCartAction(null);
       return;
     }

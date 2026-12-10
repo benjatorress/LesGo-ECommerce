@@ -3,7 +3,7 @@ import { login, loginCliente } from '../controllers/authController.js';
 
 const router = express.Router();
 
-// Login legado (mock, con contraseña). Se conserva para tests y demo de Ventas ERP.
+// Login de empleados por RRHH; el backend conserva clientes mock solo en desarrollo.
 router.post('/login', login);
 
 // Login real de clientes: solo correo o RUT, contra master.cliente.

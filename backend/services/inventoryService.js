@@ -1,20 +1,18 @@
 import { PRODUCTOS } from '../data/productosData.js';
-import { normalizeProduct, normalizeDbProduct, normalizeCatalogProduct, readPath } from '../adapters/inventoryMapper.js';
+import { normalizeProduct, normalizeCatalogProduct, readPath } from '../adapters/inventoryMapper.js';
 import { createHttpClient, configuredUrl } from './httpClient.js';
 import { AppError } from '../lib/errors.js';
 
 export function createInventoryService(env = process.env, fetchImpl = fetch, poolOverride = null) {
   const mode = env.INVENTORY_MODE || 'mock';
-  if (!['mock', 'http', 'postgres', 'catalog-http'].includes(mode)) {
+  if (!['mock', 'http', 'catalog-http'].includes(mode)) {
     throw new Error('INVENTORY_MODE inválido');
   }
   if (env.NODE_ENV === 'production' && mode === 'mock') {
     throw new Error('Configura Inventario HTTP en producción');
   }
-  if ((mode === 'postgres' || mode === 'catalog-http') && env.DB_ACCESS_ENABLED !== 'true') {
-    throw new Error(mode === 'postgres'
-      ? 'Inventario PostgreSQL requiere DB_ACCESS_ENABLED=true tras autorización'
-      : 'catalog-http requiere DB_ACCESS_ENABLED=true para leer los precios');
+  if (mode === 'catalog-http' && env.DB_ACCESS_ENABLED !== 'true') {
+    throw new Error('catalog-http requiere DB_ACCESS_ENABLED=true para leer los precios');
   }
   const catalogBudgetMs = Number(env.INVENTORY_CATALOG_BUDGET_MS || 10000);
   if (mode === 'catalog-http' && (!Number.isInteger(catalogBudgetMs) || catalogBudgetMs <= 0)) {
@@ -40,31 +38,6 @@ export function createInventoryService(env = process.env, fetchImpl = fetch, poo
   const catalogUrl = mode === 'catalog-http'
     ? configuredUrl(env.INVENTORY_API_URL, env.INVENTORY_CATALOG_PATH)
     : null;
-  const BASE_SELECT = `
-  SELECT p.id_producto, p.sku, p.nombre_set, p.cant_piezas, p.activo,
-         t.nombre_tema,
-         c.precio_venta,
-         COALESCE(s.cantidad_disponible, 0) AS stock
-  FROM inventario.inv_producto p
-  JOIN inventario.inv_temas t ON t.id_tema = p.id_tema
-  JOIN LATERAL (
-    SELECT ec.precio_venta
-    FROM ecommerce_ventas.ecom_catalogo ec
-    WHERE ec.id_producto = p.id_producto
-      AND ec.activo
-      AND ec.precio_venta > 0
-    ORDER BY ec.id_catalogo DESC
-    LIMIT 1
-  ) c ON TRUE
-  LEFT JOIN LATERAL (
-    SELECT COALESCE(SUM(sb.cantidad_disponible), 0) AS cantidad_disponible
-    FROM inventario.inv_stock_bodega sb
-    WHERE sb.id_producto = p.id_producto
-  ) s ON TRUE
-  WHERE p.activo
-`;
-  const LIST_SQL = `${BASE_SELECT} ORDER BY p.id_producto`;
-  const DETAIL_SQL = `${BASE_SELECT} AND (p.id_producto::text = $1 OR p.sku = $1) LIMIT 1`;
   const unavailable = () => new AppError(
     503,
     'INVENTORY_UNAVAILABLE',
@@ -160,16 +133,6 @@ export function createInventoryService(env = process.env, fetchImpl = fetch, poo
   return {
     mode,
     async list() {
-      if (mode === 'postgres') {
-        try {
-          const { rows } = await (await getPool()).query(LIST_SQL);
-          return rows.map(normalizeDbProduct);
-        } catch (error) {
-          if (error instanceof AppError) throw error;
-          console.error('Error consultando inventario:', error.code, error.message);
-          throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No se pudo consultar Inventario.');
-        }
-      }
       if (mode === 'mock') {
         return PRODUCTOS.map(product => ({ ...normalizeProduct(product), inventorySource: 'mock' }));
       }
@@ -185,19 +148,6 @@ export function createInventoryService(env = process.env, fetchImpl = fetch, poo
     async get(id) {
       if (typeof id !== 'string' || !id.trim() || ['.', '..'].includes(id) || id.length > 200) {
         throw new AppError(400, 'INVALID_PRODUCT_ID', 'Identificador de producto inválido.');
-      }
-      if (mode === 'postgres') {
-        try {
-          const { rows } = await (await getPool()).query(DETAIL_SQL, [id.trim()]);
-          if (!rows[0]) {
-            throw new AppError(404, 'PRODUCT_NOT_FOUND', 'Producto no encontrado.');
-          }
-          return normalizeDbProduct(rows[0]);
-        } catch (error) {
-          if (error instanceof AppError) throw error;
-          console.error('Error consultando producto:', error.code, error.message);
-          throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No se pudo consultar Inventario.');
-        }
       }
       if (mode === 'catalog-http') {
         return withBudget(loadCatalogDetail(id), catalogBudgetMs);

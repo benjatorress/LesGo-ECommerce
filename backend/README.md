@@ -1,7 +1,8 @@
 # LesGo E-Commerce — Backend
 
-API Node/Express (ESM) para el e-commerce de LesGo. Persistencia en PostgreSQL
-(Neon) para carrito, pedidos e inventario.
+API Node/Express (ESM) para el e-commerce de LesGo. Usa PostgreSQL (Neon) para
+datos de e-Commerce, incluidos carrito, pedidos y precios; Inventario se consulta
+por API.
 
 ```
 backend/
@@ -27,6 +28,24 @@ npm run check    # node --check index.js
 Las variables de entorno se leen de `backend/.env` (cargado por
 `import 'dotenv/config'` en `index.js`). Ese archivo **no** se versiona: el
 `.gitignore` ignora `.env` y `.env.*`, salvo `.env.example`.
+
+---
+
+## Inicio de sesión de empleados con RRHH
+
+El endpoint `POST /api/auth/login` reenvía las credenciales al `POST /auth/login`
+de RRHH y luego valida el acceso a Ventas con
+`GET /auth/modules/ventas/access`, usando el JWT emitido por RRHH. Solo si ambas
+comprobaciones tienen éxito se habilita el panel de métricas. No hay fallback a
+las cuentas mock de empleados; solo se mantiene el login demo de clientes en
+entornos no productivos. El endpoint real de clientes es independiente.
+
+Configura `RRHH_API_URL` con el origen de RRHH (por ejemplo,
+`http://localhost:3002` desde el host o `http://host.docker.internal:3002`
+desde el contenedor e-Commerce). `RRHH_AUTH_URL` permite sobreescribir ese
+origen solo para autenticación; ambos endpoints deben pertenecer a la misma
+instancia de RRHH. `RRHH_TIMEOUT_MS` y `RRHH_AUTH_TIMEOUT_MS` controlan sus
+tiempos máximos de espera.
 
 ---
 
@@ -61,7 +80,7 @@ APP_BASE_URL=http://localhost:5173
 # Persistencia (necesaria para que el pago tenga pedido padre)
 DB_ACCESS_ENABLED=true
 ORDER_REPOSITORY=postgres
-INVENTORY_MODE=postgres
+INVENTORY_MODE=catalog-http
 ```
 
 | Variable | Obligatoria | Default | Para qué |
@@ -210,7 +229,7 @@ la consulta a los 12 s.
 
 | Variable | Ejemplo | Para qué |
 |---|---|---|
-| `INVENTORY_API_URL` | `http://localhost:3000` | Origen del backend de Inventario. Sin `/api/v1`. |
+| `INVENTORY_API_URL` | `http://host.docker.internal:3000` | Origen del backend de Inventario. Desde Docker usa el puerto 3000 publicado; sin `/api/v1`. |
 | `INVENTORY_CATALOG_PATH` | `/api/v1/productos/catalogo` | Listado público con stock. |
 | `INVENTORY_DETAIL_PATH` | `/api/v1/productos/{id}` | Detalle; debe contener `{id}`. |
 | `INVENTORY_CATALOG_BUDGET_MS` | `10000` | Tope total del catálogo (Inventario + precios). |
@@ -225,11 +244,17 @@ Si Inventario no está disponible, agregar o actualizar un ítem del carrito
 responde `503` (no `404`); el pedido no se crea porque el checkout vuelve a
 validar el stock.
 
-En Docker, si Inventario corre en el host: `INVENTORY_API_URL=http://host.docker.internal:3000`.
+Si el backend e-Commerce corre directamente en el host, usa
+`INVENTORY_API_URL=http://localhost:3000`. Si corre en Docker y el backend de
+Inventario publica el puerto 3000 del host, usa
+`INVENTORY_API_URL=http://host.docker.internal:3000`.
 
 `INVENTORY_FIELD_MAP` no se usa en este modo: el contrato de
 `/productos/catalogo` es fijo.
 
+El catálogo y el detalle de Inventario se consultan exclusivamente por API; no
+hay modo de acceso directo a sus tablas. El precio se obtiene de
+`ecommerce_ventas.ecom_catalogo`.
 Rollback: `INVENTORY_MODE=postgres` vuelve a leer las tablas de Inventario
 directamente, sin depender de su API.
 
