@@ -572,6 +572,8 @@ test('si Logística falla, el tracking real del detalle responde 200 con logisti
   const lista = await listaResponse.json();
   assert.equal(lista.pedidos[0].courier, null);
   assert.equal(lista.pedidos[0].numero_seguimiento, null);
+});
+
 test('markCancelled: cierra un pedido Pendiente y no retrocede uno ya Pagado', async () => {
   const deps = dependencies();
   const pedido = await createOrder({ ...deps, body: body() });

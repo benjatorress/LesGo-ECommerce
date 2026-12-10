@@ -20,6 +20,8 @@ import { createStripeGateway } from './services/paymentService.js';
 import { createStripeWebhookService } from './services/stripeWebhookService.js';
 import { pedidoReadService } from './services/pedidosService.js';
 import { createLogisticaReader } from './services/logisticaClient.js';
+import { createLogisticaOrdersReader } from './services/logisticaOrdersService.js';
+import logisticaIntegrationRoutes from './routes/logisticaIntegrationRoutes.js';
 import { errorHandler } from './lib/errors.js';
 import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
 import postulacionesRoutes from './routes/postulacionesRoutes.js';
@@ -38,6 +40,8 @@ export function createApp({
   customers,
   authValidator,
   logistica,
+  logisticaOrders,
+  logisticaIntegrationApiKey,
   rrhh
 } = {}) {
   const app = express();
@@ -47,6 +51,12 @@ export function createApp({
   app.locals.logistica = logistica || createLogisticaReader(process.env, {
     ordersMode: app.locals.orders.mode
   });
+  // Lector de pedidos pagados para la integración con Logística (pull, solo
+  // lectura) y la clave de servicio que protege ese prefijo.
+  app.locals.logisticaOrders = logisticaOrders || createLogisticaOrdersReader(process.env);
+  app.locals.logisticaIntegrationApiKey = logisticaIntegrationApiKey
+    ?? process.env.LOGISTICA_INTEGRATION_API_KEY
+    ?? '';
   app.locals.pedidoReader = pedidoReader || (
     app.locals.orders.mode === 'mock'
       ? {
@@ -94,7 +104,8 @@ export function createApp({
     payments: app.locals.payments.mode,
     paymentPersistence: app.locals.paymentRepository.mode,
     authValidator: app.locals.authValidator.mode,
-    logistica: app.locals.logistica.mode
+    logistica: app.locals.logistica.mode,
+    logisticaOrders: app.locals.logisticaOrders.mode
   }));
   app.use('/api/auth', authRoutes);
   app.use('/api/productos', productosRoutes);
@@ -105,6 +116,8 @@ export function createApp({
   app.use('/api/pagos', pagosRoutes);
   app.use('/api/crm', crmIntentionRoutes);
   app.use('/api/postulaciones', postulacionesRoutes);
+  // Integración Ventas -> Logística: prefijo propio con token de servicio.
+  app.use('/api/integracion/logistica', logisticaIntegrationRoutes);
   app.use((req, res) => res.status(404).json({ success: false, message: 'Ruta no encontrada.' }));
   app.use(errorHandler);
   return app;

@@ -269,3 +269,115 @@ Reglas de integración:
 
 Rollback: `LOGISTICA_MODE=disabled` y reiniciar el backend; la vuelve a mostrar
 el estado vacío sin tocar código.
+
+## Pedidos pagados para Logística (integración pull)
+
+Logística **consulta** a Ventas para armar sus OT de picking y despacho. Ventas
+expone dos endpoints de solo lectura bajo un prefijo propio, con **token de
+servicio** (no es la API de clientes: `/api/pedidos` exige sesión de cliente y
+filtra por el `id_cliente` de la sesión).
+
+| Método | Ruta | Qué devuelve |
+|---|---|---|
+| `GET` | `/api/integracion/logistica/pedidos` | Listado de pedidos pagados (con productos) |
+| `GET` | `/api/integracion/logistica/pedidos/:id_pedido` | Detalle de un pedido, pagado o no |
+
+### Autenticación
+
+```http
+Authorization: Bearer <LOGISTICA_INTEGRATION_API_KEY>
+# o bien
+X-Api-Key: <LOGISTICA_INTEGRATION_API_KEY>
+```
+
+| Situación | Código |
+|---|---|
+| Clave no configurada en el entorno | `503 INTEGRATION_NOT_CONFIGURED` |
+| Token ausente o distinto | `401 UNAUTHENTICATED` |
+| Parámetros inválidos | `400 INVALID_QUERY` / `400 INVALID_ORDER_ID` |
+| Pedido inexistente | `404 ORDER_NOT_FOUND` |
+| BD no disponible | `503 ORDERS_UNAVAILABLE` |
+
+La comparación es constante en tiempo (`timingSafeEqual` sobre SHA-256).
+
+### Parámetros del listado
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `estado` | string | `pagada` | Solo se admite `pagada` en esta versión. |
+| `desde` | ISO-8601 | — | `pagado_en >= desde` (polling incremental). |
+| `hasta` | ISO-8601 | — | `pagado_en < hasta`. |
+| `limit` | entero | `50` | Entre `1` y `200`. |
+| `offset` | entero | `0` | Paginación por desplazamiento. |
+| `productos` | `true`\|`false` | `true` | `false` entrega un listado sin el bloque `productos` (usa el detalle). |
+
+### Ejemplo de polling incremental
+
+```bash
+# 1) Primer barrido: todos los pagados hasta ahora
+curl -H "Authorization: Bearer $CLAVE" \
+  "http://localhost:5000/api/integracion/logistica/pedidos?desde=2026-01-01T00:00:00Z&limit=200"
+
+# 2) Barredoras siguientes: desde la última pagado_en vista (mayor estricto al usar hasta)
+curl -H "Authorization: Bearer $CLAVE" \
+  "http://localhost:5000/api/integracion/logistica/pedidos?desde=2026-12-10T15:30:00.000Z&limit=200"
+```
+
+Idempotencia: la fuente es `log_ot_picking.id_pedido` del lado de Logística; un
+pedido repetido en dos barridos no debe crear otra OT.
+
+### Forma de un pedido
+
+```json
+{
+  "id_pedido": 10294,
+  "estado": "pagada",
+  "fecha_pedido": "2026-12-09",
+  "pagado_en": "2026-12-09T15:30:00.000Z",
+  "monto_total": 120000,
+  "metodo_pago": "tarjeta",
+  "observaciones": "",
+  "cliente": { "id_cliente": 15, "nombre": "Martín Almeyda", "rut": "17.291.844-3", "telefono": "+56912345678" },
+  "direccion_entrega": {
+    "calle": "Av. Cuatro Esquinas 1420, Depto 402",
+    "numero": null, "depto": null, "referencia": null,
+    "comuna": "La Serena", "region": "Coquimbo"
+  },
+  "envio_seleccionado": { "transportista_id": null, "servicio_id": null },
+  "productos": [
+    { "id_producto": 112, "sku": "10294-1", "nombre": "Titanic", "cantidad": 1, "precio_unitario": 120000 }
+  ]
+}
+```
+
+Notas de contrato (decisiones tomadas el 2026-12-10):
+
+- **Filtro de estado**: `lower(estado) = 'pagada'`. El flujo de pago escribe
+  `Pagada`, pero existen filas semilla en minúscula (`pagada`); comparar en
+  minúsculas no pierde ninguna. `enviada`/`entregada` quedan fuera: ya salieron
+  y Logística ya tiene su OT.
+- **`fecha_pedido`** es `DATE` en la BD, por eso va como `YYYY-MM-DD`. Para
+  ordenar y hacer polling usar **`pagado_en`** (puede ser `null` si el pedido no
+  tiene pago confirmado, p. ej. transferencia conciliada a mano).
+- **`direccion_entrega`** viene en texto libre: `calle` es el texto completo y
+  `numero/depto/referencia` van en `null` hasta existir desglose en el checkout.
+- **`region`** no está almacenada: se deriva de la comuna con
+  `data/comunas-chile.json`; si la comuna no se reconoce, `null`.
+- **`envio_seleccionado`** va en `null`: Logística asigna
+  `transportista_id`/`servicio_id` al crear la OT.
+- **Detalle sin filtro de estado**: un pedido `pendiente` responde `200` con su
+  `estado` y `pagado_en: null`, para conciliación; Logística filtra.
+- **Solo lectura**: nada de esto escribe en `ecommerce_ventas` ni en
+  `logistica.*`.
+
+### Variables
+
+| Variable | Default | Para qué |
+|---|---|---|
+| `LOGISTICA_INTEGRATION_API_KEY` | — | Clave de servicio. Vacío = `503` (cerrado). |
+| `LOGISTICA_ORDERS_MODE` | `postgres` | `postgres` (Neon) \| `mock` (fixtures en memoria). |
+
+`/api/health` informa `"logisticaOrders": "postgres"` (o `"mock"`).
+
+Rollback: vaciar `LOGISTICA_INTEGRATION_API_KEY` (el prefijo queda cerrado con
+503) o sacar el montaje del router en `app.js`.

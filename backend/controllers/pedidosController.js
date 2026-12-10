@@ -29,7 +29,9 @@ const construirSeguimiento = (pedido, envio) => {
   const despachado = Boolean(envio?.fecha_despacho) || ['enviada', 'entregada'].includes(estado);
   const entregado = Boolean(envio?.fecha_entrega) || envio?.estado_envio === 'entregado' || estado === 'entregada';
 
-  const marcas = [true, pagado, despachado, entregado];
+  // `PASOS_COMPLETADOS.cancelada` es 0: un pedido cancelado no muestra ningún
+  // paso cumplido. Los estados desconocidos conservan el paso 1 (previo).
+  const marcas = [(PASOS_COMPLETADOS[estado] ?? 1) > 0, pagado, despachado, entregado];
   const fechas = [
     inicioPedido(pedido.fecha_pedido),
     null,
