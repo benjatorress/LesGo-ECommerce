@@ -1,5 +1,5 @@
 import express from 'express';
-import { getStripeSession, postStripeSession } from '../controllers/pagosController.js';
+import { cancelStripeSession, getStripeSession, postStripeSession } from '../controllers/pagosController.js';
 import { requireCustomer } from '../services/sessionService.js';
 
 const router = express.Router();
@@ -18,5 +18,12 @@ router.post('/stripe/session', postStripeSession);
  * @access  Cliente autenticado
  */
 router.get('/stripe/session/:sessionId', getStripeSession);
+
+/**
+ * @route   POST /api/pagos/stripe/session/:sessionId/cancel
+ * @desc    Cancelar un intento de pago abierto: expira la sesión, libera el stock y cierra el pedido
+ * @access  Cliente autenticado
+ */
+router.post('/stripe/session/:sessionId/cancel', cancelStripeSession);
 
 export default router;

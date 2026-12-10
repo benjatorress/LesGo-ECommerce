@@ -12,7 +12,7 @@ const PASOS = [
 ];
 
 // Cuántos pasos están completados según el estado del pedido
-const PASOS_COMPLETADOS = { recibida: 1, pagada: 2, enviada: 3, entregada: 4 };
+const PASOS_COMPLETADOS = { recibida: 1, pagada: 2, enviada: 3, entregada: 4, cancelada: 0 };
 
 const parseId = (value) =>
   /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;

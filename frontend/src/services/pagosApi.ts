@@ -1,7 +1,7 @@
 import { request } from './http';
 
 /** Estados del pago tal como los persiste `ecommerce_ventas.ecom_pago`. */
-export type EstadoPago = 'pendiente' | 'abierta' | 'pagada' | 'expirada' | 'fallida' | 'revision';
+export type EstadoPago = 'pendiente' | 'abierta' | 'pagada' | 'expirada' | 'fallida' | 'revision' | 'cancelada';
 
 export interface SesionPago {
   sessionId: string;
@@ -61,4 +61,18 @@ export async function getEstadoPagoApi(sessionId: string): Promise<EstadoPagoDet
 /** Wrapper aislado para poder stubear la navegación en tests. */
 export function redirigirAStripe(url: string): void {
   window.location.assign(url);
+}
+
+/**
+ * POST /api/pagos/stripe/session/:sessionId/cancel
+ * Cierra la sesión de Stripe sin cobrar, marca el pedido como `Cancelado` y
+ * libera la reserva de stock en Inventario. Es idempotente.
+ */
+export async function cancelarSesionPagoApi(
+  sessionId: string
+): Promise<{ estado: string; liberada: boolean }> {
+  const data = await request(`/pagos/stripe/session/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST'
+  });
+  return { estado: String(data.estado ?? ''), liberada: Boolean(data.liberada) };
 }

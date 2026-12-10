@@ -33,7 +33,8 @@ const ESTADO_DOMINIO_A_VISUAL = {
   Pendiente: 'recibida',
   Pagada: 'pagada',
   Enviada: 'enviada',
-  Entregada: 'entregada'
+  Entregada: 'entregada',
+  Cancelado: 'cancelada'
 };
 
 export const visualOrder = (pedido) => ({

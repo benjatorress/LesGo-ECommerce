@@ -3,13 +3,30 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const comunasPath = join(__dirname, '..', '..', 'frontend', 'src', 'data', 'comunas-chile.json');
+// En Docker el contexto de build es ./backend, así que el JSON vive en backend/data.
+// En modo host (npm run dev) el archivo original está en frontend/src/data.
+// Mantener ambas copias sincronizadas si se actualiza el listado de comunas.
+const comunasPaths = [
+  join(__dirname, '..', 'data', 'comunas-chile.json'),
+  join(__dirname, '..', '..', 'frontend', 'src', 'data', 'comunas-chile.json'),
+];
+
+function readComunasRaw() {
+  for (const path of comunasPaths) {
+    try {
+      return JSON.parse(readFileSync(path, 'utf8'));
+    } catch {
+      // probar el siguiente candidato
+    }
+  }
+  throw new Error(`No se pudo cargar comunas-chile.json (rutas: ${comunasPaths.join(', ')})`);
+}
 
 let comunasSet = null;
 function loadComunas() {
   if (comunasSet) return comunasSet;
   try {
-    const raw = JSON.parse(readFileSync(comunasPath, 'utf8'));
+    const raw = readComunasRaw();
     const all = Object.values(raw).flat();
     comunasSet = new Set(all.map((c) => String(c).trim()));
   } catch {
@@ -99,12 +116,7 @@ export function validateCity(value) {
 }
 
 export function comunasByRegion() {
-  const raw = JSON.parse(
-    (function () {
-      return readFileSync(comunasPath, 'utf8');
-    })()
-  );
-  return raw;
+  return readComunasRaw();
 }
 
 export function allComunas() {

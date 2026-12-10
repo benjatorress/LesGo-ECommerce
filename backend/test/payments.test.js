@@ -53,6 +53,9 @@ function fakeStripe() {
             payment_status: 'unpaid',
             amount_total: null
           };
+        },
+        async expire(sessionId) {
+          return { id: sessionId, status: 'expired' };
         }
       }
     },
@@ -279,7 +282,7 @@ test('gateway stripe: crea la sesión con metadata, moneda, URLs e idempotencia'
     params.success_url,
     'http://localhost:5173/?view=checkout-success&session_id={CHECKOUT_SESSION_ID}'
   );
-  assert.equal(params.cancel_url, 'http://localhost:5173/?view=checkout&pago=cancelado');
+  assert.equal(params.cancel_url, 'http://localhost:5173/?view=checkout&pago=cancelado&session_id={CHECKOUT_SESSION_ID}');
   assert.equal(typeof params.expires_at, 'number');
   const deltaExpira = params.expires_at - Math.floor(Date.now() / 1000);
   assert.ok(deltaExpira >= 1790 && deltaExpira <= 1810);
@@ -410,7 +413,7 @@ test('createPaymentRepository: el adaptador postgres expone todos los métodos s
   assert.equal(repo.mode, 'postgres');
   for (const name of [
     'createAttempt', 'findOpenByOrder', 'findByOrder', 'findBySession',
-    'markPaid', 'markFailed', 'insertFromWebhook'
+    'markPaid', 'markFailed', 'markCancelled', 'insertFromWebhook'
   ]) {
     assert.equal(typeof repo[name], 'function', `falta ${name}`);
   }
@@ -504,6 +507,41 @@ test('mock: markFailed no retrocede un pago confirmado ni acepta estados inváli
     () => repo.markFailed({ sessionId: 'cs_1', estado: 'pagada' }),
     { status: 422, code: 'INVALID_PAYMENT_STATE' }
   );
+});
+
+test('mock: markCancelled sólo transiciona desde abierto y es idempotente', async () => {
+  const repo = createMockPaymentRepository();
+  await repo.createAttempt({ idPedido: 10, sessionId: 'cs_1', monto: 1000 });
+
+  const first = await repo.markCancelled({ sessionId: 'cs_1' });
+  assert.equal(first.updated, true);
+  assert.equal(first.pago.estado, 'cancelada');
+
+  const second = await repo.markCancelled({ sessionId: 'cs_1' });
+  assert.equal(second.updated, false);
+  assert.equal(second.pago.estado, 'cancelada');
+});
+
+test('mock: markFailed no sobrescribe un pago cancelado', async () => {
+  const repo = createMockPaymentRepository();
+  await repo.createAttempt({ idPedido: 10, sessionId: 'cs_1', monto: 1000 });
+  await repo.markCancelled({ sessionId: 'cs_1' });
+
+  const blocked = await repo.markFailed({ sessionId: 'cs_1', estado: 'expirada' });
+  assert.equal(blocked.updated, false);
+  assert.equal(blocked.pago.estado, 'cancelada');
+});
+
+test('mock: markPaid sobre un pago cancelado deja revision', async () => {
+  const repo = createMockPaymentRepository();
+  await repo.createAttempt({ idPedido: 10, sessionId: 'cs_1', monto: 89990 });
+  await repo.markCancelled({ sessionId: 'cs_1' });
+
+  const result = await repo.markPaid({ sessionId: 'cs_1', amountTotal: 89990 });
+  assert.equal(result.transitioned, false);
+  assert.equal(result.reason, 'cancelled_payment');
+  assert.equal(result.pago.estado, 'revision');
+  assert.equal(result.pago.pagado_en, null);
 });
 
 test('mock: insertFromWebhook crea en pendiente y es idempotente por sesión', async () => {
@@ -683,6 +721,61 @@ test('postgres: markFailed sólo acepta expirada o fallida', async () => {
   assert.equal(state.queries.length, 0);
 });
 
+test('postgres: markFailed excluye también los pagos cancelada en el SQL', async () => {
+  const state = createFakePool(() => ({ rows: [] }));
+  const repo = createPostgresPaymentRepository(state.pool);
+
+  await repo.markFailed({ sessionId: 'cs_x', estado: 'expirada' });
+
+  const update = state.queries.find(q => q.sql.startsWith('UPDATE ecommerce_ventas.ecom_pago'));
+  assert.ok(update);
+  assert.ok(update.sql.includes("NOT IN ('pagada','revision','cancelada')"));
+  assert.equal(state.released, 1);
+});
+
+test('postgres: markCancelled sólo toca intentos abiertos', async () => {
+  const row = fakePago();
+  const state = createFakePool(sql => {
+    if (sql.startsWith('UPDATE') && sql.includes('ecom_pago')) {
+      return { rows: [{ ...row, estado: 'cancelada' }] };
+    }
+    return { rows: [] };
+  });
+  const repo = createPostgresPaymentRepository(state.pool);
+
+  const result = await repo.markCancelled({ sessionId: 'cs_test_10' });
+
+  assert.equal(result.updated, true);
+  assert.equal(result.pago.estado, 'cancelada');
+  const update = state.queries.find(q => q.sql.startsWith('UPDATE ecommerce_ventas.ecom_pago'));
+  assert.ok(update.sql.includes("estado IN ('pendiente','abierta')"));
+  assert.deepEqual(update.params, ['cs_test_10', 'cancelada']);
+  assert.equal(state.released, 1);
+});
+
+test('postgres: markPaid sobre cancelada deja revision sin tocar el pedido', async () => {
+  const row = fakePago({ estado: 'cancelada' });
+  const state = createFakePool(sql => {
+    if (esControl(sql)) return { rows: [] };
+    if (sql.startsWith('SELECT')) return { rows: [row] };
+    if (sql.startsWith('UPDATE') && sql.includes("estado = 'revision'")) {
+      return { rows: [{ ...row, estado: 'revision' }] };
+    }
+    return { rows: [] };
+  });
+  const repo = createPostgresPaymentRepository(state.pool);
+
+  const result = await repo.markPaid({ sessionId: 'cs_test_10', amountTotal: 89990 });
+
+  assert.equal(result.transitioned, false);
+  assert.equal(result.reason, 'cancelled_payment');
+  assert.equal(result.pago.estado, 'revision');
+  const sqls = state.queries.map(q => q.sql);
+  assert.ok(!sqls.some(s => s.startsWith('UPDATE ecommerce_ventas.ecom_pedido')));
+  assert.ok(sqls.includes('COMMIT'));
+  assert.equal(state.released, 1);
+});
+
 /* ------------------------------------------------------------------------- *
  * Task 4: endpoints y webhook
  * ------------------------------------------------------------------------- */
@@ -704,6 +797,21 @@ test('retrieveCheckoutSession: disabled 503, fake abierta y stripe delega en el 
   assert.equal(session.status, 'open');
   assert.equal(session.url, 'https://checkout.stripe.com/c/pay/cs_9');
   assert.deepEqual(stripe.retrieved, ['cs_9']);
+});
+
+test('expireCheckoutSession: disabled 503, fake expired y stripe delega en el SDK', async () => {
+  await assert.rejects(
+    () => createStripeGateway({ PAYMENT_MODE: 'disabled' }).expireCheckoutSession('cs_1'),
+    { status: 503, code: 'PAYMENTS_DISABLED' }
+  );
+
+  const fake = await createStripeGateway({ PAYMENT_MODE: 'fake' }).expireCheckoutSession('cs_1');
+  assert.deepEqual(fake, { sessionId: 'cs_1', status: 'expired' });
+
+  const stripe = fakeStripe();
+  const gateway = createStripeGateway({ PAYMENT_MODE: 'stripe', STRIPE_SECRET_KEY: 'sk_test_x' }, stripe);
+  const expired = await gateway.expireCheckoutSession('cs_9');
+  assert.deepEqual(expired, { sessionId: 'cs_9', status: 'expired' });
 });
 
 const CUSTOMER = { id_cliente: 1, nombre: 'Valentina Soto', email: 'cliente@lesgo.cl', rut: '12.345.678-5' };
@@ -987,6 +1095,198 @@ test('endpoints: el gateway recibe las líneas con nombre y el monto del servido
   });
 });
 
+const cancelSession = (base, token, sessionId) => fetch(
+  `${base}/api/pagos/stripe/session/${sessionId}/cancel`,
+  { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
+);
+
+test('cancel: expira, libera la reserva, cierra el pedido y es idempotente', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+
+  let releaseCalls = 0;
+  const movement = setup.inventoryMovement;
+  const originalRelease = movement.release.bind(movement);
+  movement.release = async (...args) => {
+    releaseCalls += 1;
+    return originalRelease(...args);
+  };
+
+  await withServer(t, setup.app, async base => {
+    const { token } = await loginAs(base);
+    const first = await cancelSession(base, token, `cs_test_${pedido.id_pedido}`);
+    assert.equal(first.status, 200);
+    const body = await first.json();
+    assert.equal(body.estado, 'cancelada');
+    assert.equal(body.liberada, true);
+    assert.equal(releaseCalls, 1);
+
+    const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
+    assert.equal(pago.estado, 'cancelada');
+    assert.equal(setup.pedidos[0].estado, 'Cancelado');
+
+    // Segunda llamada: idempotente, no repite la liberación (reserva ANULADO).
+    const second = await cancelSession(base, token, `cs_test_${pedido.id_pedido}`);
+    assert.equal(second.status, 200);
+    assert.equal(releaseCalls, 1);
+  });
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar + 2);
+});
+
+test('cancel: pago pagado responde 200 pagado y no libera ni cambia el pedido', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+  await setup.paymentRepository.markPaid({ sessionId, amountTotal: pedido.monto_total });
+  await setup.orders.markPaid(pedido.id_pedido);
+
+  let releaseCalls = 0;
+  const movement = setup.inventoryMovement;
+  const originalRelease = movement.release.bind(movement);
+  movement.release = async (...args) => {
+    releaseCalls += 1;
+    return originalRelease(...args);
+  };
+
+  await withServer(t, setup.app, async base => {
+    const { token } = await loginAs(base);
+    const response = await cancelSession(base, token, sessionId);
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.pagado, true);
+    assert.equal(body.liberada, false);
+    assert.equal(releaseCalls, 0);
+    const pago = await setup.paymentRepository.findBySession(sessionId);
+    assert.equal(pago.estado, 'pagada');
+    assert.equal(setup.pedidos[0].estado, 'Pagada');
+  });
+});
+
+test('cancel: pago en revisión responde 409 sin liberar', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+  await setup.paymentRepository.markPaid({ sessionId, amountTotal: 1 });
+
+  let releaseCalls = 0;
+  const movement = setup.inventoryMovement;
+  const originalRelease = movement.release.bind(movement);
+  movement.release = async (...args) => {
+    releaseCalls += 1;
+    return originalRelease(...args);
+  };
+
+  await withServer(t, setup.app, async base => {
+    const { token } = await loginAs(base);
+    const response = await cancelSession(base, token, sessionId);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'PAYMENT_IN_REVIEW');
+    assert.equal(releaseCalls, 0);
+  });
+});
+
+test('cancel: sesión de otro cliente responde 404 y no toca nada', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+
+  await withServer(t, setup.app, async base => {
+    const other = await loginAs(base, 'felipe@lesgo.cl');
+    const response = await cancelSession(base, other.token, sessionId);
+    assert.equal(response.status, 404);
+    const pago = await setup.paymentRepository.findBySession(sessionId);
+    assert.equal(pago.estado, 'abierta');
+    assert.equal(setup.pedidos[0].estado, 'Pendiente');
+  });
+});
+
+test('cancel: reserva ya despachada responde 409 sin cambios', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+  setup.inventoryMovement.getReservation = async () => ({ estado: 'COMPLETADO' });
+
+  await withServer(t, setup.app, async base => {
+    const { token } = await loginAs(base);
+    const response = await cancelSession(base, token, sessionId);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).code, 'ORDER_ALREADY_DISPATCHED');
+    const pago = await setup.paymentRepository.findBySession(sessionId);
+    assert.equal(pago.estado, 'abierta');
+    assert.equal(setup.pedidos[0].estado, 'Pendiente');
+  });
+});
+
+test('cancel: si expire falla y la sesión está pagada, concilia como pagado', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+
+  const payments = {
+    mode: 'custom',
+    async expireCheckoutSession() { throw new Error('no se puede expirar una sesión pagada'); },
+    async retrieveCheckoutSession() {
+      return { sessionId, status: 'complete', paymentStatus: 'paid', amountTotal: pedido.monto_total };
+    }
+  };
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: setup.inventoryMovement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments
+  });
+
+  await withServer(t, app, async base => {
+    const { token } = await loginAs(base);
+    const response = await cancelSession(base, token, sessionId);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).pagado, true);
+    const pago = await setup.paymentRepository.findBySession(sessionId);
+    assert.equal(pago.estado, 'pagada');
+  });
+});
+
+test('cancel: si la liberación falla responde 500 y el pago queda cancelada', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+
+  const movement = {
+    mode: 'http',
+    async getReservation() { return { estado: 'PENDIENTE' }; },
+    async release() { throw new Error('Inventario caído'); }
+  };
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    inventoryMovement: movement,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
+  });
+
+  await withServer(t, app, async base => {
+    const { token } = await loginAs(base);
+    const response = await cancelSession(base, token, sessionId);
+    assert.equal(response.status, 500);
+    assert.equal((await response.json()).code, 'INVENTORY_RELEASE_FAILED');
+    const pago = await setup.paymentRepository.findBySession(sessionId);
+    assert.equal(pago.estado, 'cancelada');
+    // Aunque Inventario falle, el pedido no debe quedar zombi en Pendiente.
+    assert.equal(setup.pedidos[0].estado, 'Cancelado');
+  });
+});
+
 test('webhook: firma inválida 400 y body crudo real', async t => {
   const setup = paymentsSetup();
   await seedOrder(setup);
@@ -1032,7 +1332,7 @@ test('webhook: completed pagado marca Pagada una sola vez y no duplica el CRM', 
   });
 });
 
-test('webhook: completed sin pagar espera, expired deja Pendiente y monto distinto va a revisión', async t => {
+test('webhook: completed sin pagar espera, expired cierra el pedido y monto distinto va a revisión', async t => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
 
@@ -1059,7 +1359,7 @@ test('webhook: completed sin pagar espera, expired deja Pendiente y monto distin
     assert.equal(expired.status, 200);
     const pago = await expiredSetup.paymentRepository.findBySession(`cs_test_${expiredPedido.id_pedido}`);
     assert.equal(pago.estado, 'expirada');
-    assert.equal(expiredSetup.pedidos[0].estado, 'Pendiente');
+    assert.equal(expiredSetup.pedidos[0].estado, 'Cancelado');
     assert.equal(expiredSetup.crm.calls, 0);
   });
 });
@@ -1116,6 +1416,37 @@ test('pedido pagado: el detalle muestra estado pagada y completa el seguimiento'
     assert.equal(detail.pedido.estado_dominio, 'Pagada');
     assert.equal(detail.pedido.estado, 'pagada');
     assert.equal(detail.pedido.seguimiento[1].completado, true);
+  });
+});
+
+test('pedido cancelado: el detalle muestra estado cancelada sin pasos completados', async t => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await setup.orders.markCancelled(pedido.id_pedido);
+  const app = createApp({
+    orders: setup.orders,
+    inventory: setup.inventory,
+    crm: setup.crm,
+    paymentRepository: setup.paymentRepository,
+    payments: createStripeGateway({ PAYMENT_MODE: 'fake' }),
+    pedidoReader: {
+      mode: 'mock',
+      listByCustomer: idCliente => setup.orders.list(idCliente),
+      getByCustomerAndOrderId: (idCliente, idPedido) => setup.orders.get(idCliente, idPedido)
+    }
+  });
+
+  await withServer(t, app, async base => {
+    const { token } = await loginAs(base);
+    const response = await fetch(`${base}/api/pedidos/cliente/1/${pedido.id_pedido}`, {
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    assert.equal(response.status, 200);
+    const detail = await response.json();
+    assert.equal(detail.pedido.estado_dominio, 'Cancelado');
+    assert.equal(detail.pedido.estado, 'cancelada');
+    // Un pedido cancelado no muestra ningún paso del seguimiento como cumplido.
+    assert.equal(detail.pedido.seguimiento.every(paso => paso.completado === false), true);
   });
 });
 
@@ -1211,7 +1542,7 @@ test('webhook: expired libera la reserva y devuelve el stock', async () => {
   assert.equal(expired.received, true);
   const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
   assert.equal(pago.estado, 'expirada');
-  assert.equal(setup.pedidos[0].estado, 'Pendiente');
+  assert.equal(setup.pedidos[0].estado, 'Cancelado');
   assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
 });
 
@@ -1265,6 +1596,85 @@ test('webhook: expired con pago ya pagada no libera la reserva', async () => {
   assert.equal(after.estado, 'pagada');
   // La venta ya se cobró: no se libera la reserva, el stock sigue retenido.
   assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar);
+});
+
+test('webhook: expired tras una cancelación no duplica la liberación', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+
+  // Simula lo que ya hizo el endpoint de cancelación desde el navegador: pago
+  // cerrado, reserva liberada y pedido cancelado antes de que llegue `expired`.
+  await setup.paymentRepository.markCancelled({ sessionId });
+  await setup.inventoryMovement.release(pedido.id_pedido);
+  await setup.orders.markCancelled(pedido.id_pedido);
+
+  let releaseCalls = 0;
+  const movement = setup.inventoryMovement;
+  const originalRelease = movement.release.bind(movement);
+  movement.release = async (...args) => {
+    releaseCalls += 1;
+    return originalRelease(...args);
+  };
+
+  const service = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: movement
+  });
+  const result = await service.handleEvent(stripeEvent('checkout.session.expired'));
+
+  assert.equal(result.received, true);
+  assert.equal(result.estado, 'cancelada');
+  // El pago ya estaba 'cancelada': el webhook no vuelve a liberar ni reabre.
+  assert.equal(releaseCalls, 0);
+  const pago = await setup.paymentRepository.findBySession(sessionId);
+  assert.equal(pago.estado, 'cancelada');
+  assert.equal(setup.pedidos[0].estado, 'Cancelado');
+});
+
+test('webhook: expired de una sesión vieja con otra abierta no cancela el pedido', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+
+  await setup.paymentRepository.createAttempt({
+    idPedido: pedido.id_pedido,
+    idCliente: 1,
+    sessionId: 'cs_vieja',
+    monto: pedido.monto_total
+  });
+  await setup.paymentRepository.markFailed({ sessionId: 'cs_vieja', estado: 'expirada' });
+  await setup.paymentRepository.createAttempt({
+    idPedido: pedido.id_pedido,
+    idCliente: 1,
+    sessionId: 'cs_nueva',
+    monto: pedido.monto_total
+  });
+
+  let releaseCalls = 0;
+  const movement = setup.inventoryMovement;
+  const originalRelease = movement.release.bind(movement);
+  movement.release = async (...args) => {
+    releaseCalls += 1;
+    return originalRelease(...args);
+  };
+
+  const service = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: movement
+  });
+  const result = await service.handleEvent(stripeEvent('checkout.session.expired', { id: 'cs_vieja' }));
+
+  assert.equal(result.received, true);
+  // Hay un intento más nuevo abierto: el evento es viejo y no toca la reserva.
+  assert.equal(releaseCalls, 0);
+  assert.equal(setup.pedidos[0].estado, 'Pendiente');
+  assert.equal((await setup.paymentRepository.findBySession('cs_vieja')).estado, 'expirada');
+  assert.equal((await setup.paymentRepository.findBySession('cs_nueva')).estado, 'abierta');
 });
 
 test('webhook: release falla responde 500 y el reintento con el servicio sano libera', async t => {
