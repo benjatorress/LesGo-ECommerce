@@ -150,11 +150,13 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                     </td>
                     <td>
                       <OrderStatusBadge estado={pedido.estado} />
-                      {pedido.numero_seguimiento && (
+                      {pedido.numero_seguimiento ? (
                         <span className="order-items-hint">
                           {pedido.courier} · {pedido.numero_seguimiento}
                         </span>
-                      )}
+                      ) : (pedido.estado === 'enviada' || pedido.estado === 'entregada') ? (
+                        <span className="order-items-hint">Seguimiento no disponible</span>
+                      ) : null}
                     </td>
                     <td className="orders-col-right">
                       <button

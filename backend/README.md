@@ -200,3 +200,40 @@ En Docker, si Inventario corre en el host: `INVENTORY_API_URL=http://host.docker
 
 Rollback: `INVENTORY_MODE=postgres` vuelve a leer las tablas de Inventario
 directamente, sin depender de su API.
+
+## Tracking real de Logística
+
+`GET /api/pedidos/cliente/:id` y `GET /api/pedidos/cliente/:idCliente/:idPedido`
+agregan `courier`, `numero_seguimiento` y el bloque `logistica` consumiendo la API
+REST del módulo de Logística del ERP. Por defecto el modo es `disabled`: el portal
+muestra el estado vacío honesto ("sin seguimiento"), sin datos inventados.
+
+| Variable | Default | Para qué |
+|---|---|---|
+| `LOGISTICA_MODE` | `disabled` | `disabled` \| `http`. `mock` se fuerza solo si `ORDER_REPOSITORY=mock` (fixtures locales de demo/tests). |
+| `LOGISTICA_API_URL` | — | Origen del módulo, ej. `http://localhost:3001`. Obligatoria con `LOGISTICA_MODE=http`. |
+| `LOGISTICA_TRACKING_PATH` | `/api/logistica/ventas/tracking` | Ruta del endpoint de consulta (alias `/api/ventas-integration/tracking`). |
+| `LOGISTICA_TIMEOUT_MS` | `2000` | Timeout por consulta individual. |
+| `LOGISTICA_CACHE_TTL_MS` | `60000` | Caché en memoria por pedido; es solo lectura, nada se persiste. |
+| `LOGISTICA_MAX_CONCURRENCY` | `4` | Llamadas paralelas al consultar la lista de pedidos. |
+| `LOGISTICA_BUDGET_MS` | `1500` | Presupuesto total de la lista; lo que no alcanza queda `null`. |
+| `LOGISTICA_API_TOKEN` | — | `Bearer` si Logística protege el endpoint con token de servicio. |
+
+Reglas de integración:
+
+- **Solo lectura**: solo `GET`; nunca se escribe nada, ni en `logistica.*` ni en
+  `ecommerce_ventas`. El estado del pedido no se sincroniza con el envío.
+- **Degradación honesta**: si Logística no responde, responde `404` o no tiene
+  guía, el detalle responde **200** con `logistica: null` (nunca un 5xx).
+- **Sin N+1 descontrolado**: la lista consulta tracking solo para pedidos
+  `pagada`/`enviada`/`entregada`, con tope de 20 pedidos por request.
+- **Privacidad**: al navegador solo llegan 7 campos (`courier`,
+  `numero_seguimiento`, `estado_envio`, `fecha_despacho`,
+  `fecha_entrega_estimada`, `fecha_entrega`, `eventos`). Se descartan
+  `historial_eventos`, `responsable`/`usuario_responsable`, `estado_actual`,
+  `precio_envio`, `direccion_destino` y `guia_despacho_id`.
+
+`/api/health` informa `"logistica": "disabled"` (o `"http"` / `"mock"`).
+
+Rollback: `LOGISTICA_MODE=disabled` y reiniciar el backend; la vuelve a mostrar
+el estado vacío sin tocar código.

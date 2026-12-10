@@ -19,6 +19,7 @@ import { createCrmIntentionAdapter } from './services/crmIntentionService.js';
 import { createStripeGateway } from './services/paymentService.js';
 import { createStripeWebhookService } from './services/stripeWebhookService.js';
 import { pedidoReadService } from './services/pedidosService.js';
+import { createLogisticaReader } from './services/logisticaClient.js';
 import { errorHandler } from './lib/errors.js';
 import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
 
@@ -33,12 +34,16 @@ export function createApp({
   payments,
   paymentRepository,
   customers,
-  authValidator
+  authValidator,
+  logistica
 } = {}) {
   const app = express();
   app.locals.inventory = inventory || createInventoryService();
   app.locals.inventoryMovement = inventoryMovement || createInventoryMovementService();
   app.locals.orders = orders || createOrderRepository();
+  app.locals.logistica = logistica || createLogisticaReader(process.env, {
+    ordersMode: app.locals.orders.mode
+  });
   app.locals.pedidoReader = pedidoReader || (
     app.locals.orders.mode === 'mock'
       ? {
@@ -84,7 +89,8 @@ export function createApp({
     crmIntention: app.locals.crmIntention.mode,
     payments: app.locals.payments.mode,
     paymentPersistence: app.locals.paymentRepository.mode,
-    authValidator: app.locals.authValidator.mode
+    authValidator: app.locals.authValidator.mode,
+    logistica: app.locals.logistica.mode
   }));
   app.use('/api/auth', authRoutes);
   app.use('/api/productos', productosRoutes);
