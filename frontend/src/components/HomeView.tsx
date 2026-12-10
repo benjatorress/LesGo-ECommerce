@@ -2,25 +2,23 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, Sparkles, ShieldCheck, Truck, Package, Plus } from 'lucide-react';
 import type { Product } from '../data/products';
 import { getProductosApi } from '../services/api';
-import { createPostulacionApi } from '../services/postulacionesApi';
 
 interface HomeViewProps {
   onNavigateToCatalog: (category?: string) => void;
   onAddToCart: (product: Product) => void;
+  onOpenApplicationModal: () => void;
   onSelectProduct?: (product: Product) => void;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   onNavigateToCatalog,
   onAddToCart,
+  onOpenApplicationModal,
   onSelectProduct
 }) => {
   const [featuredProducts, setFeaturedProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [isSubmittingApplication, setIsSubmittingApplication] = useState(false);
-  const [applicationError, setApplicationError] = useState('');
-  const [applicationSuccess, setApplicationSuccess] = useState('');
 
   useEffect(() => {
     let isMounted = true;
@@ -42,40 +40,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
       isMounted = false;
     };
   }, []);
-
-  const handleApplicationSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const formData = new FormData(form);
-    const readValue = (name: string) => String(formData.get(name) ?? '').trim();
-    const phone = readValue('phone');
-    const notes = readValue('notes');
-
-    setIsSubmittingApplication(true);
-    setApplicationError('');
-    setApplicationSuccess('');
-
-    try {
-      const response = await createPostulacionApi({
-        name: readValue('name'),
-        surname: readValue('surname'),
-        email: readValue('email'),
-        position: readValue('position'),
-        ...(phone ? { phone } : {}),
-        ...(notes ? { notes } : {})
-      });
-      form.reset();
-      setApplicationSuccess(response.message);
-    } catch (submitError) {
-      setApplicationError(
-        submitError instanceof Error
-          ? submitError.message
-          : 'No pudimos enviar tu postulación. Inténtalo nuevamente.'
-      );
-    } finally {
-      setIsSubmittingApplication(false);
-    }
-  };
 
   const categoryCards = [
     { id: 'Star Wars', title: 'Star Wars', color: '#0284C7', count: 'Edición Hoth & Espacio' },
@@ -300,42 +264,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </p>
         </div>
 
-        <form className="application-form" onSubmit={handleApplicationSubmit}>
-          <div className="application-fields-grid">
-            <label className="application-field" htmlFor="application-name">
-              <span>Nombre</span>
-              <input id="application-name" name="name" type="text" autoComplete="given-name" required />
-            </label>
-            <label className="application-field" htmlFor="application-surname">
-              <span>Apellido</span>
-              <input id="application-surname" name="surname" type="text" autoComplete="family-name" required />
-            </label>
-            <label className="application-field" htmlFor="application-email">
-              <span>Correo electrónico</span>
-              <input id="application-email" name="email" type="email" autoComplete="email" required />
-            </label>
-            <label className="application-field" htmlFor="application-position">
-              <span>Cargo</span>
-              <input id="application-position" name="position" type="text" required />
-            </label>
-            <label className="application-field" htmlFor="application-phone">
-              <span>Teléfono <span className="application-optional">(opcional)</span></span>
-              <input id="application-phone" name="phone" type="tel" autoComplete="tel" />
-            </label>
-            <label className="application-field" htmlFor="application-notes">
-              <span>Motivación <span className="application-optional">(opcional)</span></span>
-              <textarea id="application-notes" name="notes" rows={3} />
-            </label>
-          </div>
-
-          {applicationError && <p className="application-feedback application-feedback-error" role="alert">{applicationError}</p>}
-          {applicationSuccess && <p className="application-feedback application-feedback-success" role="status">{applicationSuccess}</p>}
-
-          <button type="submit" className="hero-primary-btn application-submit-btn" disabled={isSubmittingApplication}>
-            <span>{isSubmittingApplication ? 'Enviando postulación…' : 'Enviar postulación'}</span>
-            <ArrowRight size={17} />
-          </button>
-        </form>
+        <button
+          type="button"
+          className="hero-primary-btn application-open-btn"
+          onClick={onOpenApplicationModal}
+        >
+          <span>Postula aquí</span>
+          <ArrowRight size={17} />
+        </button>
       </section>
     </div>
   );
