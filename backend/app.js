@@ -21,6 +21,8 @@ import { createStripeWebhookService } from './services/stripeWebhookService.js';
 import { pedidoReadService } from './services/pedidosService.js';
 import { errorHandler } from './lib/errors.js';
 import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
+import postulacionesRoutes from './routes/postulacionesRoutes.js';
+import { createRrhhAdapter } from './services/rrhhService.js';
 
 export function createApp({
   inventory,
@@ -33,7 +35,8 @@ export function createApp({
   payments,
   paymentRepository,
   customers,
-  authValidator
+  authValidator,
+  rrhh
 } = {}) {
   const app = express();
   app.locals.inventory = inventory || createInventoryService();
@@ -60,6 +63,7 @@ export function createApp({
   app.locals.authValidator = authValidator || createConfiguredAuthValidator(process.env, {
     customers: app.locals.customers
   });
+  app.locals.rrhh = rrhh || createRrhhAdapter(process.env);
   app.locals.paymentWebhooks = createStripeWebhookService({
     paymentRepository: app.locals.paymentRepository,
     orders: app.locals.orders,
@@ -94,6 +98,7 @@ export function createApp({
   app.use('/api/reclamos', reclamosRoutes);
   app.use('/api/pagos', pagosRoutes);
   app.use('/api/crm', crmIntentionRoutes);
+  app.use('/api/postulaciones', postulacionesRoutes);
   app.use((req, res) => res.status(404).json({ success: false, message: 'Ruta no encontrada.' }));
   app.use(errorHandler);
   return app;

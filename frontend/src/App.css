@@ -2455,3 +2455,145 @@
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+.home-application-section {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 24px 28px;
+  background: #FFFFFF;
+  border: 1px solid var(--border-light);
+  border-radius: 24px;
+  box-shadow: var(--shadow-sm);
+}
+
+.application-intro {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 14px;
+  row-gap: 4px;
+}
+
+.application-intro .section-title {
+  font-size: 24px;
+}
+
+.application-intro .section-subtitle {
+  margin-top: 0;
+}
+
+.application-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.application-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 16px;
+}
+
+.application-field {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.application-field input,
+.application-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 12px;
+  color: #0F172A;
+  background: #F8FAFC;
+  border: 1.5px solid #E2E8F0;
+  border-radius: 12px;
+  font: inherit;
+  font-weight: 400;
+}
+
+.application-field textarea {
+  min-height: 82px;
+  resize: vertical;
+}
+
+.application-field input:focus-visible,
+.application-field textarea:focus-visible {
+  outline: 2px solid #0284C7;
+  outline-offset: 2px;
+}
+
+.application-optional {
+  color: #64748B;
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.application-feedback {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  font-size: 14px;
+}
+
+.application-feedback-error {
+  color: #991B1B;
+  background: #FEF2F2;
+}
+
+.application-feedback-success {
+  color: #065F46;
+  background: #ECFDF5;
+}
+
+.application-submit-btn {
+  align-self: flex-start;
+  justify-content: center;
+}
+
+.application-submit-btn:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+@media (max-width: 640px) {
+  .home-view-container {
+    gap: 22px;
+  }
+
+  .home-hero-section {
+    gap: 22px;
+    padding: 22px 18px;
+  }
+
+  .home-category-grid {
+    gap: 10px;
+  }
+
+  .home-category-card {
+    padding: 12px;
+  }
+
+  .home-perks-section {
+    gap: 16px;
+    padding: 18px;
+  }
+
+  .home-application-section {
+    gap: 14px;
+    padding: 18px;
+  }
+
+  .application-fields-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .application-submit-btn {
+    align-self: stretch;
+  }
+}
