@@ -37,7 +37,7 @@ export function createApp({
   paymentRepository,
   customers,
   authValidator,
-  logistica
+  logistica,
   rrhh
 } = {}) {
   const app = express();
