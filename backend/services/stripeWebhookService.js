@@ -8,7 +8,9 @@ const PAID_EVENTS = new Set([
   'checkout.session.async_payment_succeeded'
 ]);
 
-// Eventos que cierran el intento sin cobrar. El pedido sigue `Pendiente`.
+// Eventos que cierran el intento sin cobrar: el pedido pasa a `Cancelado` y se
+// libera la reserva. Si el cliente ya había cancelado desde el navegador, el
+// pago queda `cancelada` y no se vuelve a liberar.
 const FAILED_EVENTS = {
   'checkout.session.async_payment_failed': 'fallida',
   'checkout.session.expired': 'expirada'
@@ -104,8 +106,9 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
           estado: FAILED_EVENTS[type]
         });
         const pagoCerrado = result.pago;
-        // No se libera una venta ya confirmada ni un pago en revisión.
-        if (pagoCerrado && !['pagada', 'revision'].includes(pagoCerrado.estado)) {
+        // No se libera una venta ya confirmada, un pago en revisión ni un pago
+        // que el cliente ya canceló desde el navegador (la reserva ya se liberó).
+        if (pagoCerrado && !['pagada', 'revision', 'cancelada'].includes(pagoCerrado.estado)) {
           // Salvaguarda: si hay un intento más nuevo abierto, este evento es viejo.
           const abierto = await paymentRepository.findOpenByOrder(pagoCerrado.id_pedido);
           if (!abierto || abierto.stripe_session_id === sessionId) {
@@ -115,6 +118,11 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
               await releaseReservation(pagoCerrado.id_pedido);
             } catch (error) {
               throw new AppError(500, error?.code ?? 'INVENTORY_RELEASE_FAILED', error?.message ?? 'No se pudo liberar la reserva.');
+            }
+            // Cierra el pedido pendiente para no dejarlo zombi cuando el cliente
+            // no pasó por `cancel_url` (botón atrás, pestaña cerrada).
+            if (orders.mode && typeof orders.markCancelled === 'function') {
+              await orders.markCancelled(pagoCerrado.id_pedido);
             }
           }
         }

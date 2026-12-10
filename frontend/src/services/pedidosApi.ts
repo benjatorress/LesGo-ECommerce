@@ -1,7 +1,7 @@
 import { request } from './http';
 import type { CrearPedidoPayload } from './checkoutContract';
 
-export type EstadoPedido = 'recibida' | 'pagada' | 'enviada' | 'entregada';
+export type EstadoPedido = 'recibida' | 'pagada' | 'enviada' | 'entregada' | 'cancelada';
 export type EstadoEnvio = 'en_transito' | 'en_reparto' | 'entregado';
 export type EstadoReclamo = 'ingresado' | 'en_revision' | 'resuelto';
 

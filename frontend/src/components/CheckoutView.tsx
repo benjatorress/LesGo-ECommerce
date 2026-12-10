@@ -1,10 +1,11 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useCart } from '../context/CartContext';
 import { toOrderPayload, type CheckoutForm, type CrearPedidoPayload } from '../services/checkoutContract';
 import { validateRutField, validatePhoneField, validateAddress, validateCity, normalizePhoneCl, formatRut, formatPhoneCl } from '../utils/chileanValidation';
 import { comunasByRegion, isValidComuna } from '../data/comunasChile';
 import type { Usuario } from '../services/api';
 import { ApiError } from '../services/http';
+import { cancelarSesionPagoApi } from '../services/pagosApi';
 import { StockValidationModal, type StockIssueLine } from './StockValidationModal';
 import './checkout.css';
 
@@ -71,9 +72,34 @@ export function CheckoutView({ onBack, onConfirm, currentUser }: Props) {
   const [submitting, setSubmitting] = useState(false);
   const [stockIssue, setStockIssue] = useState<StockIssueLine[] | null>(null);
   const claveRef = useRef<{ huella: string; clave: string } | null>(null);
+  const cancelacionHecha = useRef(false);
   const total = cartItems.reduce((sum, item) => sum + item.product.price * item.quantity, 0);
   const money = (value: number) => `$${value.toLocaleString('es-CL')}`;
   const esTarjeta = form.metodo_pago === 'tarjeta';
+
+  // Al volver desde Stripe con `pago=cancelado` el mensaje se muestra desde el
+  // estado inicial; aquí se cierra el intento (cancela el pedido y libera la
+  // reserva de stock) y se limpia el query para no repetirlo en un remount.
+  // La llamada es best-effort: si falla, el webhook `expired` cierra el intento.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('pago') !== 'cancelado') return;
+    const sessionId = params.get('session_id');
+    params.delete('pago');
+    params.delete('session_id');
+    const query = params.toString();
+    window.history.replaceState(
+      {},
+      '',
+      `${window.location.pathname}${query ? `?${query}` : ''}${window.location.hash}`
+    );
+    if (sessionId && !cancelacionHecha.current) {
+      cancelacionHecha.current = true;
+      cancelarSesionPagoApi(sessionId).catch(() => {
+        // No rompemos el checkout si la cancelación no se pudo completar.
+      });
+    }
+  }, []);
 
   const validateField = (name: keyof FieldErrors, value: string): string | null => {
     if (name === 'rut') return validateRutField(value);
