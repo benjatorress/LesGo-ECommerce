@@ -50,6 +50,7 @@ consumes it; it never writes to `inventario.*`.
 | Stripe session (`POST /api/pagos/stripe/session`) | `GET {INVENTORY}/api/v1/reservas?id_pedido=` | Verify the reservation is still `PENDIENTE`; re-reserve only if missing |
 | Payment confirmed (`checkout.session.completed`) | none | Reservation stays `PENDIENTE` until Logística dispatches |
 | Session expired / async payment failed | `POST {INVENTORY}/api/v1/movimientos/liberacion` with `{ id_pedido }` | `cantidad_disponible += n`; reservation `ANULADO` |
+| Customer returns to the storefront cancelling (`POST /api/pagos/stripe/session/:id/cancel`) | expire the Stripe session, then `POST {INVENTORY}/api/v1/movimientos/liberacion` | Payment `cancelada`, order `Cancelado`; `cantidad_disponible += n`; reservation `ANULADO` |
 | Logistics dispatches | outside the E-Commerce | Reservation `COMPLETADO`; stock was already discounted at reserve time |
 
 Key properties:
@@ -110,6 +111,14 @@ Key properties:
 
 - The frontend stock refresh and the `409` handling remain useful as UX, but
   they are not authoritative.
+- **Card cancellation is resolved.** When the customer backs out of Stripe
+  Checkout, `cancel_url` returns to `?view=checkout&pago=cancelado&session_id=...`.
+  The frontend calls `POST /api/pagos/stripe/session/:id/cancel`, which expires
+  the Stripe session, marks the payment `cancelada`, sets the order to `Cancelado`
+  and releases the reservation. The `checkout.session.expired` webhook is the
+  safety net for a closed tab or the back button, and skips release if the payment
+  is already `cancelada` (no double release). The remaining debt is **only** about
+  bank transfers now.
 - **Bank transfers hold stock with no expiry.** A `transferencia` order reserves
   at creation but has no webhook or cancel endpoint. Debt: add
   `POST /api/pedidos/:id/cancelar` (calls `release`) or a job that releases

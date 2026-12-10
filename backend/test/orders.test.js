@@ -258,6 +258,30 @@ test('PostgreSQL simulado rechaza esquema desconocido y libera conexión sin esc
   assert.equal(queries.length, 1);
 });
 
+test('PostgreSQL simulado: markCancelled sólo cierra pedidos Pendiente', async () => {
+  const queries = [];
+  let released = false;
+  const client = {
+    query: async (sql, params) => {
+      queries.push({ sql, params });
+      if (sql.includes('information_schema')) return { rows: schemaRows() };
+      if (sql.startsWith('UPDATE ecommerce_ventas.ecom_pedido')) {
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => { released = true; }
+  };
+  const repository = createPostgresOrderRepository({ connect: async () => client });
+
+  assert.equal(await repository.markCancelled(5), true);
+  const update = queries.find(q => q.sql.startsWith('UPDATE ecommerce_ventas.ecom_pedido'));
+  assert.ok(update.sql.includes("estado = 'Cancelado'"));
+  assert.ok(update.sql.includes("estado = 'Pendiente'"));
+  assert.deepEqual(update.params, [5]);
+  assert.equal(released, true);
+});
+
 test('servicio de historial consulta pedidos y agrega cantidades de detalle', async () => {
   let received;
   const service = createPedidoReadService({
@@ -548,4 +572,17 @@ test('si Logística falla, el tracking real del detalle responde 200 con logisti
   const lista = await listaResponse.json();
   assert.equal(lista.pedidos[0].courier, null);
   assert.equal(lista.pedidos[0].numero_seguimiento, null);
+test('markCancelled: cierra un pedido Pendiente y no retrocede uno ya Pagado', async () => {
+  const deps = dependencies();
+  const pedido = await createOrder({ ...deps, body: body() });
+
+  const cancelling = await deps.orders.markCancelled(pedido.pedido.id_pedido);
+  assert.equal(cancelling, true);
+  assert.equal((await deps.orders.get(1, pedido.pedido.id_pedido)).pedido.estado, 'Cancelado');
+
+  // Un pedido ya pagado no puede cancelarse.
+  const paid = await createOrder({ ...deps, body: body(), key: 'otra-clave-456' });
+  await deps.orders.markPaid(paid.pedido.id_pedido);
+  assert.equal(await deps.orders.markCancelled(paid.pedido.id_pedido), false);
+  assert.equal((await deps.orders.get(1, paid.pedido.id_pedido)).pedido.estado, 'Pagada');
 });

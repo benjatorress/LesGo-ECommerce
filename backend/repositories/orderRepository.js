@@ -79,6 +79,14 @@ export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALL
         result.event.status = status;
       }
     },
+    async markCancelled(orderId) {
+      const pedido = pedidos.find(p => p.id_pedido === orderId);
+      if (!pedido || pedido.estado !== 'Pendiente') {
+        return false;
+      }
+      pedido.estado = 'Cancelado';
+      return true;
+    },
     async discard(orderId) {
       const index = pedidos.findIndex(p => p.id_pedido === orderId);
       if (index === -1) return false;
@@ -131,7 +139,7 @@ export function createOrderRepository(env = process.env) {
     return repository;
   }
   const adapter = { mode: 'postgres' };
-  for (const name of ['findByKey', 'create', 'list', 'get', 'markCrm', 'discard']) {
+  for (const name of ['findByKey', 'create', 'list', 'get', 'markCrm', 'discard', 'markCancelled']) {
     adapter[name] = async (...args) => {
       try {
         const postgresRepository = await load();

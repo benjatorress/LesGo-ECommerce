@@ -12,6 +12,8 @@ const PASOS = [
 
 // Tope de pedidos por request para los que se consulta tracking en la lista.
 const MAX_PEDIDOS_CON_TRACKING = 20;
+// Cuántos pasos están completados según el estado del pedido
+const PASOS_COMPLETADOS = { recibida: 1, pagada: 2, enviada: 3, entregada: 4, cancelada: 0 };
 
 const parseId = (value) =>
   /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;

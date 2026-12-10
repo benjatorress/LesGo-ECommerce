@@ -228,3 +228,104 @@ export const getStripeSession = async (req, res) => {
     }
   });
 };
+
+/**
+ * POST /api/pagos/stripe/session/:sessionId/cancel
+ * Cierra por cancelación un intento de pago abierto cuando el cliente vuelve
+ * desde Stripe. Primero expira la sesión en Stripe (barrera contra la carrera
+ * pago/cancelación) y sólo entonces libera la reserva y cierra el pedido.
+ */
+export const cancelStripeSession = async (req, res) => {
+  const { orders, payments, paymentRepository, inventoryMovement } = req.app.locals;
+  const sessionId = String(req.params.sessionId ?? '');
+  if (!sessionId || sessionId.length > 255) {
+    throw new AppError(400, 'INVALID_SESSION_ID', 'El ID de sesión no es válido.');
+  }
+
+  const pago = await paymentRepository.findBySession(sessionId);
+  if (!pago || pago.id_cliente !== req.customer.id_cliente) {
+    // No se distingue "no existe" de "es de otro cliente": no se filtra información.
+    throw new AppError(404, 'PAYMENT_NOT_FOUND', 'No encontramos el pago de esa sesión.');
+  }
+
+  if (pago.estado === 'pagada') {
+    // Idempotente para doble clic: un cobro confirmado no se cancela.
+    return res.json({ success: true, pagado: true, liberada: false });
+  }
+  if (pago.estado === 'revision') {
+    throw new AppError(
+      409,
+      'PAYMENT_IN_REVIEW',
+      'El pago está en revisión; no se puede cancelar todavía.'
+    );
+  }
+
+  const idPedido = pago.id_pedido;
+
+  // Con Inventario activo, una reserva ya despachada no se puede liberar.
+  let reserva = null;
+  let reservaConsultada = false;
+  if (inventoryMovement && inventoryMovement.mode !== 'disabled') {
+    try {
+      reserva = await inventoryMovement.getReservation(idPedido);
+      reservaConsultada = true;
+    } catch (error) {
+      console.warn(`[pagos] No se pudo consultar la reserva del pedido ${idPedido}: ${error.message}`);
+    }
+    if (reserva?.estado === 'COMPLETADO') {
+      throw new AppError(
+        409,
+        'ORDER_ALREADY_DISPATCHED',
+        'El pedido ya fue despachado; no se puede cancelar.'
+      );
+    }
+  }
+
+  // Expirar en Stripe ANTES de tocar la BD: si el cobro ya ganó la carrera, se
+  // concilia como pagado en vez de cancelarlo.
+  try {
+    await payments.expireCheckoutSession(sessionId);
+  } catch (error) {
+    const actual = await payments.retrieveCheckoutSession(sessionId).catch(() => null);
+    if (actual?.status === 'complete' && actual.paymentStatus === 'paid') {
+      await paymentRepository.markPaid({ sessionId, amountTotal: actual.amountTotal });
+      return res.json({ success: true, pagado: true, liberada: false });
+    }
+    if (actual?.status === 'complete') {
+      throw new AppError(409, 'PAYMENT_IN_PROGRESS', 'El pago está en proceso; reintenta en unos minutos.');
+    }
+    // Sesión ya cerrada o error de red: se continúa con la cancelación local.
+    console.warn(`[pagos] No se pudo expirar ${sessionId}: ${error.message}`);
+  }
+
+  // Idempotente: si otra request ya canceló, se sigue con la liberación.
+  await paymentRepository.markCancelled({ sessionId });
+
+  // Cerrar el pedido pendiente ANTES de liberar el stock (idempotente; uno ya
+  // Pagada no retrocede). Si Inventario falla, el pedido igual queda Cancelado
+  // y el webhook `expired` reintenta la liberación de la reserva.
+  if (orders && typeof orders.markCancelled === 'function') {
+    await orders.markCancelled(idPedido);
+  }
+
+  // Liberar la reserva salvo que ya estuviera anulada. 404/409 son resultados
+  // de negocio (no había reserva o ya fue despachada); 503/timeout se propaga.
+  let liberada = false;
+  if (inventoryMovement && inventoryMovement.mode !== 'disabled' && reserva?.estado !== 'ANULADO') {
+    try {
+      const released = await inventoryMovement.release(idPedido);
+      liberada = released?.status === 'released';
+    } catch (error) {
+      // El pago y el pedido ya quedaron cerrados; el webhook `expired`
+      // reintentará liberar el stock, pero se pide al frontend reintentar.
+      console.error(`[pagos] No se pudo liberar la reserva del pedido ${idPedido}: ${error.message}`);
+      throw new AppError(
+        500,
+        'INVENTORY_RELEASE_FAILED',
+        'No se pudo liberar el stock reservado. Reintenta en unos minutos.'
+      );
+    }
+  }
+
+  return res.json({ success: true, estado: 'cancelada', id_pedido: idPedido, liberada });
+};

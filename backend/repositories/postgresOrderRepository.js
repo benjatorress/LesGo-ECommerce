@@ -166,6 +166,14 @@ export function createPostgresOrderRepository(pool) {
       'UPDATE ecommerce_ventas.ecom_pedido_outbox SET status=$2, updated_at=NOW() WHERE id_pedido=$1',
       [orderId, status]
     )),
+    markCancelled: (orderId) => withClient(async (client) => {
+      const { rowCount } = await client.query(
+        `UPDATE ecommerce_ventas.ecom_pedido SET estado = 'Cancelado'
+         WHERE id_pedido = $1 AND estado = 'Pendiente'`,
+        [orderId]
+      );
+      return rowCount > 0;
+    }),
     async discard(orderId) {
       return withClient(async (client) => {
         await client.query('BEGIN');

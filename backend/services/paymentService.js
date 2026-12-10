@@ -186,7 +186,8 @@ export function createStripeGateway(env = process.env, stripeImpl = null) {
         line_items: buildLineItems({ idPedido, lineas: input.lineas, monto: input.monto, currency }),
         success_url: input.successUrl
           || `${base}/?view=checkout-success&session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: input.cancelUrl || `${base}/?view=checkout&pago=cancelado`,
+        cancel_url: input.cancelUrl
+          || `${base}/?view=checkout&pago=cancelado&session_id={CHECKOUT_SESSION_ID}`,
         expires_at: Math.floor(Date.now() / 1000) + checkoutTtlSeconds(env)
       };
       if (input.customerEmail) {
@@ -234,6 +235,24 @@ export function createStripeGateway(env = process.env, stripeImpl = null) {
         paymentStatus: session.payment_status,
         amountTotal: session.amount_total ?? null
       };
+    },
+
+    /**
+     * Expira una Checkout Session abierta. Es la barrera contra la carrera
+     * pago/cancelación: si el cliente retrocede desde Stripe, primero se cierra
+     * la sesión y sólo después se libera la reserva. Una sesión ya pagada no se
+     * puede expirar (Stripe responde error), lo que el llamador interpreta como
+     * que el cobro ganó. `fake` simula el cierre sin red.
+     */
+    async expireCheckoutSession(sessionId) {
+      if (mode === 'disabled' || (mode === 'stripe' && !stripe)) {
+        throw new AppError(503, 'PAYMENTS_DISABLED', 'Pagos deshabilitados.');
+      }
+      if (mode === 'fake') {
+        return { sessionId: String(sessionId), status: 'expired' };
+      }
+      const session = await stripe.checkout.sessions.expire(sessionId);
+      return { sessionId: session.id, status: session.status };
     },
 
     constructEvent(rawBody, signature) {

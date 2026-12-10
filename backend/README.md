@@ -159,6 +159,38 @@ LIMIT 5;
   API keys → roll) y se actualiza el entorno.
 - El modo `fake` permite que los tests corran sin claves reales ni red.
 
+## Cancelación del pago y liberación de stock
+
+Cuando el cliente retrocede desde Stripe Checkout, la `cancel_url` vuelve a
+`?view=checkout&pago=cancelado&session_id=…`. El frontend muestra
+"Pago cancelado. Tu carrito se conserva." y llama a
+`POST /api/pagos/stripe/session/:sessionId/cancel`. El endpoint:
+
+1. Expira la Checkout Session en Stripe (barrera contra un cobro posterior).
+2. Marca el pago como `cancelada` (`ecommerce_ventas.ecom_pago`).
+3. Libera la reserva en Inventario (`POST /api/v1/movimientos/liberacion`).
+4. Pasa el pedido a `Cancelado` (`ecommerce_ventas.ecom_pedido`).
+
+Es idempotente: repetir la llamada responde `200` sin liberar dos veces. Si el
+pago ya estaba `pagada` responde `200` con `pagado: true` y no libera; si está
+en `revision` o la reserva ya se despachó (`COMPLETADO`) responde `409`.
+
+El webhook `checkout.session.expired` es la red de seguridad para pestañas
+cerradas o el botón atrás: marca el pago `expirada`, libera y cancela el pedido,
+**salvo** que el pago ya esté `cancelada` (la reserva ya se liberó).
+
+### Variables de movimiento de Inventario
+
+| Variable | Obligatoria | Default | Para qué |
+|---|---|---|---|
+| `INVENTORY_MOVEMENT_MODE` | no | `disabled` | `disabled` \| `mock` \| `http`. En producción debe ser `http`. |
+| `INVENTORY_MOVEMENT_API_URL` | sí con `http` | — | Origen del backend de Inventario, sin `/api/v1` (ej. `http://host.docker.internal:3000`). |
+| `INVENTORY_API_TOKEN` | sí con `http` | — | Token que Inventario exige al E-Commerce. |
+| `INVENTORY_EGRESS_PATH` | no | `/api/v1/movimientos/reserva` | Ruta de reserva (se llama al crear el pedido). |
+| `INVENTORY_RELEASE_PATH` | no | `/api/v1/movimientos/liberacion` | Ruta de liberación (expiración/cancelación). |
+| `INVENTORY_RESERVATION_PATH` | no | `/api/v1/reservas` | Consulta del estado de la reserva por `id_pedido`. |
+| `INVENTORY_TIMEOUT_MS` | no | `5000` | Timeout de cada llamada. |
+
 ## Catálogo desde la API de Inventario (`catalog-http`)
 
 `INVENTORY_MODE=catalog-http` arma `GET /api/productos` con:
