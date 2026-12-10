@@ -3,9 +3,12 @@ import { AppError } from '../lib/errors.js';
 // Un intento está "vivo" mientras pueda convertirse en pago: es lo que el
 // índice parcial ecom_pago_pedido_abierto_idx limita a uno por pedido.
 const OPEN_STATES = ['pendiente', 'abierta'];
-// Estados desde los que no se debe retroceder: 'pagada' es definitivo y
-// 'revision' espera conciliación manual de un monto que no cuadra.
-const LOCKED_STATES = ['pagada', 'revision'];
+// Estado terminal de un intento abandonado desde el navegador.
+const CANCEL_STATE = 'cancelada';
+// Estados desde los que no se debe retroceder: 'pagada' es definitivo,
+// 'revision' espera conciliación manual de un monto que no cuadra y 'cancelada'
+// no se reabre por un webhook tardío.
+const LOCKED_STATES = ['pagada', 'revision', CANCEL_STATE];
 const FAILABLE_STATES = ['expirada', 'fallida'];
 
 const METHODS = [
@@ -15,6 +18,7 @@ const METHODS = [
   'findBySession',
   'markPaid',
   'markFailed',
+  'markCancelled',
   'insertFromWebhook'
 ];
 
@@ -110,6 +114,15 @@ export function createMockPaymentRepository() {
       if (pago.estado === 'pagada') {
         return { transitioned: false, pago: normalizePago(pago), reason: 'already_paid' };
       }
+      if (pago.estado === CANCEL_STATE) {
+        // Llegó dinero de un pago que el cliente canceló: no se marca 'pagada'.
+        pago.estado = 'revision';
+        pago.pagado_en = null;
+        console.error(
+          `[pagos] Cobro posterior a la cancelación de ${sessionId}; requiere revisión.`
+        );
+        return { transitioned: false, pago: normalizePago(pago), reason: 'cancelled_payment' };
+      }
       if (amountTotal !== undefined && amountTotal !== null && Number(pago.monto) !== Number(amountTotal)) {
         pago.estado = 'revision';
         pago.pagado_en = null;
@@ -141,6 +154,20 @@ export function createMockPaymentRepository() {
         return { updated: false, pago: normalizePago(pago) };
       }
       pago.estado = estado;
+      return { updated: true, pago: normalizePago(pago) };
+    },
+
+    async markCancelled({ sessionId }) {
+      requireSessionId(sessionId);
+      const index = findIndexBySession(sessionId);
+      if (index === -1) {
+        return { updated: false, pago: null };
+      }
+      const pago = pagos[index];
+      if (!OPEN_STATES.includes(pago.estado)) {
+        return { updated: false, pago: normalizePago(pago) };
+      }
+      pago.estado = CANCEL_STATE;
       return { updated: true, pago: normalizePago(pago) };
     },
 
@@ -285,6 +312,24 @@ export function createPostgresPaymentRepository(pool) {
             await client.query('ROLLBACK');
             return { transitioned: false, pago: normalizePago(current), reason: 'already_paid' };
           }
+          if (current.estado === CANCEL_STATE) {
+            // El cobro llegó después de la cancelación: dinero de un pedido
+            // cerrado. Se deja en revisión para reembolso/conciliación manual.
+            const { rows: revision } = await client.query(
+              `UPDATE ecommerce_ventas.ecom_pago SET estado = 'revision'
+               WHERE stripe_session_id = $1 AND estado = $2 RETURNING *`,
+              [sessionId, CANCEL_STATE]
+            );
+            await client.query('COMMIT');
+            console.error(
+              `[pagos] Cobro posterior a la cancelación de ${sessionId}; requiere revisión.`
+            );
+            return {
+              transitioned: false,
+              pago: normalizePago(revision[0] || current),
+              reason: 'cancelled_payment'
+            };
+          }
 
           const cobrado = amountTotal === undefined || amountTotal === null
             ? null
@@ -340,11 +385,24 @@ export function createPostgresPaymentRepository(pool) {
       return withClient(async client => {
         const { rows } = await client.query(
           `UPDATE ecommerce_ventas.ecom_pago SET estado = $2
-           WHERE stripe_session_id = $1 AND estado NOT IN ('pagada','revision')
+           WHERE stripe_session_id = $1 AND estado NOT IN ('pagada','revision','cancelada')
            RETURNING *`,
           [sessionId, estado]
         );
         return { updated: Boolean(rows[0]), pago: normalizePago(rows[0]) };
+      });
+    },
+
+    markCancelled: ({ sessionId }) => {
+      requireSessionId(sessionId);
+      return withClient(async client => {
+        const { rows } = await client.query(
+          `UPDATE ecommerce_ventas.ecom_pago SET estado = $2
+           WHERE stripe_session_id = $1 AND estado IN ('pendiente','abierta')
+           RETURNING *`,
+          [sessionId, CANCEL_STATE]
+        );
+        return { updated: Boolean(rows[0]), pago: normalizePago(rows[0] ?? null) };
       });
     },
 

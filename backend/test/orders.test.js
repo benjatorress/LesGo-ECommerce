@@ -258,6 +258,30 @@ test('PostgreSQL simulado rechaza esquema desconocido y libera conexión sin esc
   assert.equal(queries.length, 1);
 });
 
+test('PostgreSQL simulado: markCancelled sólo cierra pedidos Pendiente', async () => {
+  const queries = [];
+  let released = false;
+  const client = {
+    query: async (sql, params) => {
+      queries.push({ sql, params });
+      if (sql.includes('information_schema')) return { rows: schemaRows() };
+      if (sql.startsWith('UPDATE ecommerce_ventas.ecom_pedido')) {
+        return { rows: [], rowCount: 1 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => { released = true; }
+  };
+  const repository = createPostgresOrderRepository({ connect: async () => client });
+
+  assert.equal(await repository.markCancelled(5), true);
+  const update = queries.find(q => q.sql.startsWith('UPDATE ecommerce_ventas.ecom_pedido'));
+  assert.ok(update.sql.includes("estado = 'Cancelado'"));
+  assert.ok(update.sql.includes("estado = 'Pendiente'"));
+  assert.deepEqual(update.params, [5]);
+  assert.equal(released, true);
+});
+
 test('servicio de historial consulta pedidos y agrega cantidades de detalle', async () => {
   let received;
   const service = createPedidoReadService({
@@ -424,4 +448,143 @@ test('visualOrder mapea el estado de dominio al estado visible y completa el seg
   // Los pedidos mock ya traen el estado visual en minúsculas: no se reescribe.
   assert.equal(visualOrder({ estado: 'pagada' }).estado, 'pagada');
   assert.equal(visualOrder({ estado: 'desconocido' }).estado, 'desconocido');
+});
+
+test('health informa el modo de Logística', async () => {
+  const app = createApp({ logistica: { mode: 'disabled', getByPedido: async () => null, getMany: async () => new Map() } });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const health = await (await fetch(`${base}/api/health`)).json();
+  await new Promise((resolve) => server.close(resolve));
+  assert.equal(health.logistica, 'disabled');
+});
+
+test('detalle y lista usan el tracking real y degradan a null sin guía', async (t) => {
+  const pedidos = [
+    { id_pedido: 42, id_cliente: 1, fecha_pedido: '2026-11-20', monto_total: 1000, estado: 'Pagada', total_items: 1 },
+    { id_pedido: 43, id_cliente: 1, fecha_pedido: '2026-11-21', monto_total: 2000, estado: 'Pendiente', total_items: 1 }
+  ];
+  let pedidosConsultados = [];
+  let detalleConsultados = [];
+
+  const envio = {
+    courier: 'Chilexpress',
+    numero_seguimiento: 'CHX-1',
+    estado_envio: 'en_reparto',
+    fecha_despacho: '2026-11-22T10:00:00.000Z',
+    fecha_entrega_estimada: '2026-11-23',
+    fecha_entrega: null,
+    eventos: [{ fecha: '2026-11-22T10:00:00.000Z', descripcion: 'En reparto', ubicacion: 'La Serena' }]
+  };
+
+  const app = createApp({
+    ...dependencies(),
+    orders: { mode: 'postgres', list: async () => [], get: async () => null },
+    pedidoReader: {
+      mode: 'postgres',
+      listByCustomer: async () => pedidos,
+      getByCustomerAndOrderId: async (idCliente, idPedido) => {
+        const pedido = pedidos.find((p) => p.id_pedido === idPedido);
+        return pedido ? { pedido, detalle: [] } : null;
+      }
+    },
+    logistica: {
+      mode: 'http',
+      getMany: async (ids) => { pedidosConsultados = ids; return new Map(ids.map((id) => [id, id === 42 ? envio : null])); },
+      getByPedido: async (id) => { detalleConsultados.push(id); return id === 42 ? envio : null; }
+    }
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+
+  const login = await (await fetch(`${base}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente@lesgo.cl', password: 'password123' })
+  })).json();
+  const headers = { Authorization: `Bearer ${login.token}` };
+
+  const lista = await (await fetch(`${base}/pedidos/cliente/1`, { headers })).json();
+  assert.deepEqual(pedidosConsultados, [42], 'no consulta pedidos Pendiente');
+  assert.equal(lista.pedidos.find((p) => p.id_pedido === 42).numero_seguimiento, 'CHX-1');
+  assert.equal(lista.pedidos.find((p) => p.id_pedido === 43).numero_seguimiento, null);
+
+  const detalle = await (await fetch(`${base}/pedidos/cliente/1/42`, { headers })).json();
+  assert.equal(detalle.pedido.logistica.numero_seguimiento, 'CHX-1');
+  assert.equal(detalle.pedido.logistica.eventos.length, 1);
+
+  const sinGuia = await (await fetch(`${base}/pedidos/cliente/1/43`, { headers })).json();
+  assert.equal(sinGuia.pedido.logistica, null);
+  assert.equal(sinGuia.pedido.numero_seguimiento, null);
+  assert.equal(sinGuia.pedido.seguimiento.find((p) => p.clave === 'enviada').completado, false);
+  // El detalle de un Pendiente tampoco genera consulta a Logística.
+  assert.deepEqual(detalleConsultados, [42]);
+});
+
+test('si Logística falla, el tracking real del detalle responde 200 con logistica null', async (t) => {
+  const pedidos = [
+    { id_pedido: 42, id_cliente: 1, fecha_pedido: '2026-11-20', monto_total: 1000, estado: 'Enviada', total_items: 1 }
+  ];
+
+  const app = createApp({
+    ...dependencies(),
+    orders: { mode: 'postgres', list: async () => [], get: async () => null },
+    pedidoReader: {
+      mode: 'postgres',
+      listByCustomer: async () => pedidos,
+      getByCustomerAndOrderId: async (idCliente, idPedido) => {
+        const pedido = pedidos.find((p) => p.id_pedido === idPedido);
+        return pedido ? { pedido, detalle: [] } : null;
+      }
+    },
+    logistica: {
+      mode: 'http',
+      getMany: async (ids) => new Map(ids.map((id) => [id, null])),
+      getByPedido: async () => null
+    }
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}/api`;
+
+  const login = await (await fetch(`${base}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email: 'cliente@lesgo.cl', password: 'password123' })
+  })).json();
+  const headers = { Authorization: `Bearer ${login.token}` };
+
+  const detalleResponse = await fetch(`${base}/pedidos/cliente/1/42`, { headers });
+  assert.equal(detalleResponse.status, 200, 'Logística caído nunca es error 5xx');
+  const detalle = await detalleResponse.json();
+  assert.equal(detalle.pedido.logistica, null);
+  assert.equal(detalle.pedido.courier, null);
+  assert.equal(detalle.pedido.numero_seguimiento, null);
+  // Sin fecha de despacho conocida no se inventa: el paso queda sin fecha.
+  assert.equal(detalle.pedido.seguimiento.find((p) => p.clave === 'enviada').fecha, null);
+
+  const listaResponse = await fetch(`${base}/pedidos/cliente/1`, { headers });
+  assert.equal(listaResponse.status, 200);
+  const lista = await listaResponse.json();
+  assert.equal(lista.pedidos[0].courier, null);
+  assert.equal(lista.pedidos[0].numero_seguimiento, null);
+});
+
+test('markCancelled: cierra un pedido Pendiente y no retrocede uno ya Pagado', async () => {
+  const deps = dependencies();
+  const pedido = await createOrder({ ...deps, body: body() });
+
+  const cancelling = await deps.orders.markCancelled(pedido.pedido.id_pedido);
+  assert.equal(cancelling, true);
+  assert.equal((await deps.orders.get(1, pedido.pedido.id_pedido)).pedido.estado, 'Cancelado');
+
+  // Un pedido ya pagado no puede cancelarse.
+  const paid = await createOrder({ ...deps, body: body(), key: 'otra-clave-456' });
+  await deps.orders.markPaid(paid.pedido.id_pedido);
+  assert.equal(await deps.orders.markCancelled(paid.pedido.id_pedido), false);
+  assert.equal((await deps.orders.get(1, paid.pedido.id_pedido)).pedido.estado, 'Pagada');
 });

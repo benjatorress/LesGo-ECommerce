@@ -178,6 +178,38 @@ LIMIT 5;
   API keys → roll) y se actualiza el entorno.
 - El modo `fake` permite que los tests corran sin claves reales ni red.
 
+## Cancelación del pago y liberación de stock
+
+Cuando el cliente retrocede desde Stripe Checkout, la `cancel_url` vuelve a
+`?view=checkout&pago=cancelado&session_id=…`. El frontend muestra
+"Pago cancelado. Tu carrito se conserva." y llama a
+`POST /api/pagos/stripe/session/:sessionId/cancel`. El endpoint:
+
+1. Expira la Checkout Session en Stripe (barrera contra un cobro posterior).
+2. Marca el pago como `cancelada` (`ecommerce_ventas.ecom_pago`).
+3. Libera la reserva en Inventario (`POST /api/v1/movimientos/liberacion`).
+4. Pasa el pedido a `Cancelado` (`ecommerce_ventas.ecom_pedido`).
+
+Es idempotente: repetir la llamada responde `200` sin liberar dos veces. Si el
+pago ya estaba `pagada` responde `200` con `pagado: true` y no libera; si está
+en `revision` o la reserva ya se despachó (`COMPLETADO`) responde `409`.
+
+El webhook `checkout.session.expired` es la red de seguridad para pestañas
+cerradas o el botón atrás: marca el pago `expirada`, libera y cancela el pedido,
+**salvo** que el pago ya esté `cancelada` (la reserva ya se liberó).
+
+### Variables de movimiento de Inventario
+
+| Variable | Obligatoria | Default | Para qué |
+|---|---|---|---|
+| `INVENTORY_MOVEMENT_MODE` | no | `disabled` | `disabled` \| `mock` \| `http`. En producción debe ser `http`. |
+| `INVENTORY_MOVEMENT_API_URL` | sí con `http` | — | Origen del backend de Inventario, sin `/api/v1` (ej. `http://host.docker.internal:3000`). |
+| `INVENTORY_API_TOKEN` | sí con `http` | — | Token que Inventario exige al E-Commerce. |
+| `INVENTORY_EGRESS_PATH` | no | `/api/v1/movimientos/reserva` | Ruta de reserva (se llama al crear el pedido). |
+| `INVENTORY_RELEASE_PATH` | no | `/api/v1/movimientos/liberacion` | Ruta de liberación (expiración/cancelación). |
+| `INVENTORY_RESERVATION_PATH` | no | `/api/v1/reservas` | Consulta del estado de la reserva por `id_pedido`. |
+| `INVENTORY_TIMEOUT_MS` | no | `5000` | Timeout de cada llamada. |
+
 ## Catálogo desde la API de Inventario (`catalog-http`)
 
 `INVENTORY_MODE=catalog-http` arma `GET /api/productos` con:
@@ -223,3 +255,154 @@ Inventario publica el puerto 3000 del host, usa
 El catálogo y el detalle de Inventario se consultan exclusivamente por API; no
 hay modo de acceso directo a sus tablas. El precio se obtiene de
 `ecommerce_ventas.ecom_catalogo`.
+Rollback: `INVENTORY_MODE=postgres` vuelve a leer las tablas de Inventario
+directamente, sin depender de su API.
+
+## Tracking real de Logística
+
+`GET /api/pedidos/cliente/:id` y `GET /api/pedidos/cliente/:idCliente/:idPedido`
+agregan `courier`, `numero_seguimiento` y el bloque `logistica` consumiendo la API
+REST del módulo de Logística del ERP. Por defecto el modo es `disabled`: el portal
+muestra el estado vacío honesto ("sin seguimiento"), sin datos inventados.
+
+| Variable | Default | Para qué |
+|---|---|---|
+| `LOGISTICA_MODE` | `disabled` | `disabled` \| `http`. `mock` se fuerza solo si `ORDER_REPOSITORY=mock` (fixtures locales de demo/tests). |
+| `LOGISTICA_API_URL` | — | Origen del módulo, ej. `http://localhost:3001`. Obligatoria con `LOGISTICA_MODE=http`. |
+| `LOGISTICA_TRACKING_PATH` | `/api/logistica/ventas/tracking` | Ruta del endpoint de consulta (alias `/api/ventas-integration/tracking`). |
+| `LOGISTICA_TIMEOUT_MS` | `2000` | Timeout por consulta individual. |
+| `LOGISTICA_CACHE_TTL_MS` | `60000` | Caché en memoria por pedido; es solo lectura, nada se persiste. |
+| `LOGISTICA_MAX_CONCURRENCY` | `4` | Llamadas paralelas al consultar la lista de pedidos. |
+| `LOGISTICA_BUDGET_MS` | `1500` | Presupuesto total de la lista; lo que no alcanza queda `null`. |
+| `LOGISTICA_API_TOKEN` | — | `Bearer` si Logística protege el endpoint con token de servicio. |
+
+Reglas de integración:
+
+- **Solo lectura**: solo `GET`; nunca se escribe nada, ni en `logistica.*` ni en
+  `ecommerce_ventas`. El estado del pedido no se sincroniza con el envío.
+- **Degradación honesta**: si Logística no responde, responde `404` o no tiene
+  guía, el detalle responde **200** con `logistica: null` (nunca un 5xx).
+- **Sin N+1 descontrolado**: la lista consulta tracking solo para pedidos
+  `pagada`/`enviada`/`entregada`, con tope de 20 pedidos por request.
+- **Privacidad**: al navegador solo llegan 7 campos (`courier`,
+  `numero_seguimiento`, `estado_envio`, `fecha_despacho`,
+  `fecha_entrega_estimada`, `fecha_entrega`, `eventos`). Se descartan
+  `historial_eventos`, `responsable`/`usuario_responsable`, `estado_actual`,
+  `precio_envio`, `direccion_destino` y `guia_despacho_id`.
+
+`/api/health` informa `"logistica": "disabled"` (o `"http"` / `"mock"`).
+
+Rollback: `LOGISTICA_MODE=disabled` y reiniciar el backend; la vuelve a mostrar
+el estado vacío sin tocar código.
+
+## Pedidos pagados para Logística (integración pull)
+
+Logística **consulta** a Ventas para armar sus OT de picking y despacho. Ventas
+expone dos endpoints de solo lectura bajo un prefijo propio, con **token de
+servicio** (no es la API de clientes: `/api/pedidos` exige sesión de cliente y
+filtra por el `id_cliente` de la sesión).
+
+| Método | Ruta | Qué devuelve |
+|---|---|---|
+| `GET` | `/api/integracion/logistica/pedidos` | Listado de pedidos pagados (con productos) |
+| `GET` | `/api/integracion/logistica/pedidos/:id_pedido` | Detalle de un pedido, pagado o no |
+
+### Autenticación
+
+```http
+Authorization: Bearer <LOGISTICA_INTEGRATION_API_KEY>
+# o bien
+X-Api-Key: <LOGISTICA_INTEGRATION_API_KEY>
+```
+
+| Situación | Código |
+|---|---|
+| Clave no configurada en el entorno | `503 INTEGRATION_NOT_CONFIGURED` |
+| Token ausente o distinto | `401 UNAUTHENTICATED` |
+| Parámetros inválidos | `400 INVALID_QUERY` / `400 INVALID_ORDER_ID` |
+| Pedido inexistente | `404 ORDER_NOT_FOUND` |
+| BD no disponible | `503 ORDERS_UNAVAILABLE` |
+
+La comparación es constante en tiempo (`timingSafeEqual` sobre SHA-256).
+
+### Parámetros del listado
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `estado` | string | `pagada` | Solo se admite `pagada` en esta versión. |
+| `desde` | ISO-8601 | — | `pagado_en >= desde` (polling incremental). |
+| `hasta` | ISO-8601 | — | `pagado_en < hasta`. |
+| `limit` | entero | `50` | Entre `1` y `200`. |
+| `offset` | entero | `0` | Paginación por desplazamiento. |
+| `productos` | `true`\|`false` | `true` | `false` entrega un listado sin el bloque `productos` (usa el detalle). |
+
+### Ejemplo de polling incremental
+
+```bash
+# 1) Primer barrido: todos los pagados hasta ahora
+curl -H "Authorization: Bearer $CLAVE" \
+  "http://localhost:5000/api/integracion/logistica/pedidos?desde=2026-01-01T00:00:00Z&limit=200"
+
+# 2) Barredoras siguientes: desde la última pagado_en vista (mayor estricto al usar hasta)
+curl -H "Authorization: Bearer $CLAVE" \
+  "http://localhost:5000/api/integracion/logistica/pedidos?desde=2026-12-10T15:30:00.000Z&limit=200"
+```
+
+Idempotencia: la fuente es `log_ot_picking.id_pedido` del lado de Logística; un
+pedido repetido en dos barridos no debe crear otra OT.
+
+### Forma de un pedido
+
+```json
+{
+  "id_pedido": 10294,
+  "estado": "pagada",
+  "fecha_pedido": "2026-12-09",
+  "pagado_en": "2026-12-09T15:30:00.000Z",
+  "monto_total": 120000,
+  "metodo_pago": "tarjeta",
+  "observaciones": "",
+  "cliente": { "id_cliente": 15, "nombre": "Martín Almeyda", "rut": "17.291.844-3", "telefono": "+56912345678" },
+  "direccion_entrega": {
+    "calle": "Av. Cuatro Esquinas 1420, Depto 402",
+    "numero": null, "depto": null, "referencia": null,
+    "comuna": "La Serena", "region": "Coquimbo"
+  },
+  "envio_seleccionado": { "transportista_id": null, "servicio_id": null },
+  "productos": [
+    { "id_producto": 112, "sku": "10294-1", "nombre": "Titanic", "cantidad": 1, "precio_unitario": 120000 }
+  ]
+}
+```
+
+Notas de contrato (decisiones tomadas el 2026-12-10):
+
+- **Filtro de estado**: `lower(estado) = 'pagada'`. El flujo de pago escribe
+  `Pagada`, pero existen filas semilla en minúscula (`pagada`); comparar en
+  minúsculas no pierde ninguna. `enviada`/`entregada` quedan fuera: ya salieron
+  y Logística ya tiene su OT.
+- **`fecha_pedido`** es `DATE` en la BD, por eso va como `YYYY-MM-DD`. Para
+  ordenar y hacer polling usar **`pagado_en`** (puede ser `null` si el pedido no
+  tiene pago confirmado, p. ej. transferencia conciliada a mano).
+- **`direccion_entrega`** viene en texto libre: `calle` es el texto completo y
+  `numero/depto/referencia` van en `null` hasta existir desglose en el checkout.
+- **`region`** no está almacenada: se deriva de la comuna con
+  `data/comunas-chile.json`; si la comuna no se reconoce, `null`.
+- **`envio_seleccionado`** va en `null`: Logística asigna
+  `transportista_id`/`servicio_id` al crear la OT.
+- **Detalle sin filtro de estado**: un pedido `pendiente` responde `200` con su
+  `estado` y `pagado_en: null`, para conciliación; Logística filtra.
+- **Solo lectura**: nada de esto escribe en `ecommerce_ventas` ni en
+  `logistica.*`.
+
+### Variables
+
+| Variable | Default | Para qué |
+|---|---|---|
+| `LOGISTICA_INTEGRATION_API_KEY` | — | Clave de servicio. Vacío = `503` (cerrado). |
+| `LOGISTICA_ORDERS_MODE` | `postgres` | `postgres` (Neon) \| `mock` (fixtures en memoria). |
+
+`/api/health` informa `"logisticaOrders": "postgres"` (o `"mock"`).
+
+Rollback: vaciar `LOGISTICA_INTEGRATION_API_KEY` (el prefijo queda cerrado con
+503) o sacar el montaje del router en `app.js`.

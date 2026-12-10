@@ -1,5 +1,4 @@
 import { PRODUCTOS } from '../data/productosData.js';
-import { getEnvioPorPedido } from '../data/logisticaData.js';
 import { RECLAMOS } from '../data/reclamosData.js';
 import { createOrder, visualOrder } from '../services/orderService.js';
 
@@ -11,33 +10,39 @@ const PASOS = [
   { clave: 'entregada', titulo: 'Entregada',       descripcion: 'Tu orden llegó a destino.' }
 ];
 
+// Tope de pedidos por request para los que se consulta tracking en la lista.
+const MAX_PEDIDOS_CON_TRACKING = 20;
 // Cuántos pasos están completados según el estado del pedido
-const PASOS_COMPLETADOS = { recibida: 1, pagada: 2, enviada: 3, entregada: 4 };
+const PASOS_COMPLETADOS = { recibida: 1, pagada: 2, enviada: 3, entregada: 4, cancelada: 0 };
 
 const parseId = (value) =>
   /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
 
-const sumarHoras = (fecha, horas) => {
-  const base = new Date(`${fecha}T09:00:00Z`).getTime();
-  return new Date(base + horas * 3600 * 1000).toISOString();
+const inicioPedido = (fecha) => {
+  const base = new Date(`${String(fecha ?? '').slice(0, 10)}T09:00:00Z`);
+  return Number.isNaN(base.getTime()) ? null : base.toISOString();
 };
 
 const construirSeguimiento = (pedido, envio) => {
-  // El estado guardado es de dominio ('Pendiente'/'Pagada'); los pasos usan el
-  // vocabulario visual. Sin este mapeo, un pedido pagado no marcaría el paso 2.
-  const completados = PASOS_COMPLETADOS[visualOrder(pedido).estado] ?? 1;
-  const f = pedido.fecha_pedido;
+  const estado = visualOrder(pedido).estado;
+  const pagado = ['pagada', 'enviada', 'entregada'].includes(estado);
+  const despachado = Boolean(envio?.fecha_despacho) || ['enviada', 'entregada'].includes(estado);
+  const entregado = Boolean(envio?.fecha_entrega) || envio?.estado_envio === 'entregado' || estado === 'entregada';
+
+  // `PASOS_COMPLETADOS.cancelada` es 0: un pedido cancelado no muestra ningún
+  // paso cumplido. Los estados desconocidos conservan el paso 1 (previo).
+  const marcas = [(PASOS_COMPLETADOS[estado] ?? 1) > 0, pagado, despachado, entregado];
   const fechas = [
-    sumarHoras(f, 0),
-    sumarHoras(f, 2),
-    envio?.fecha_despacho ?? sumarHoras(f, 48),
-    envio?.fecha_entrega ?? sumarHoras(f, 120)
+    inicioPedido(pedido.fecha_pedido),
+    null,
+    envio?.fecha_despacho ?? null,
+    envio?.fecha_entrega ?? null
   ];
 
   return PASOS.map((paso, i) => ({
     ...paso,
-    fecha: i < completados ? fechas[i] : null,
-    completado: i < completados
+    fecha: marcas[i] ? fechas[i] : null,
+    completado: marcas[i]
   }));
 };
 
@@ -67,24 +72,40 @@ export const getPedidosById = async (req, res) => {
   }
   const pedidoReader = req.app.locals.pedidoReader;
   const rows = await pedidoReader.listByCustomer(idCliente);
-  const mockMetadata = req.app.locals.orders.mode === 'mock'
-    ? await req.app.locals.orders.list(idCliente)
+  const repository = req.app.locals.orders;
+  const mockMetadata = repository.mode === 'mock'
+    ? await repository.list(idCliente)
     : [];
   const metadataByOrder = new Map(mockMetadata.map(pedido => [pedido.id_pedido, pedido]));
-  const pedidos = rows
+
+  const base = rows
     .sort(ordenarRecientesPrimero)
-    .map(({ crm_status, has_crm_event, ...pedido }) => {
-      const metadata = metadataByOrder.get(pedido.id_pedido);
-      const envio = !(metadata?.has_crm_event ?? has_crm_event)
-        ? getEnvioPorPedido(pedido.id_pedido)
-        : null;
-      return {
-        ...visualOrder(pedido),
-        crm: { status: metadata?.crm_status ?? crm_status ?? 'not_registered' },
-        courier: envio?.courier ?? null,
-        numero_seguimiento: envio?.numero_seguimiento ?? null
-      };
-    });
+    .map(({ crm_status, has_crm_event, ...pedido }) => ({
+      pedido,
+      crmStatus: crm_status,
+      visual: visualOrder(pedido),
+      metadata: metadataByOrder.get(pedido.id_pedido)
+    }));
+
+  // Solo los pedidos que ya pasaron por pago pueden tener guía: un Pendiente
+  // no consulta Logística. Tope de 20 ids por request (de los más recientes).
+  const idsConTracking = [...new Set(
+    base
+      .filter(({ visual }) => ['pagada', 'enviada', 'entregada'].includes(visual.estado))
+      .map(({ pedido }) => pedido.id_pedido)
+  )].slice(0, MAX_PEDIDOS_CON_TRACKING);
+
+  const envios = await req.app.locals.logistica.getMany(idsConTracking);
+
+  const pedidos = base.map(({ pedido, crmStatus, visual, metadata }) => {
+    const envio = envios.get(pedido.id_pedido) ?? null;
+    return {
+      ...visual,
+      crm: { status: metadata?.crm_status ?? crmStatus ?? 'not_registered' },
+      courier: envio?.courier ?? null,
+      numero_seguimiento: envio?.numero_seguimiento ?? null
+    };
+  });
 
   return res.json({
     success: true,
@@ -144,7 +165,13 @@ export const getPedidoDetalle = async (req, res) => {
       };
     });
 
-  const envio = !mockStored?.event ? getEnvioPorPedido(pedido.id_pedido) : null;
+  // Un pedido Pendiente no tiene guía: no se consulta Logística (misma regla
+  // que en la lista). Para el resto, una sola consulta; si Logística no
+  // responde, envio queda null y la respuesta sigue siendo HTTP 200.
+  const estado = visualOrder(pedido).estado;
+  const envio = ['pagada', 'enviada', 'entregada'].includes(estado)
+    ? await req.app.locals.logistica.getByPedido(pedido.id_pedido)
+    : null;
 
   return res.json({
     success: true,
@@ -157,17 +184,7 @@ export const getPedidoDetalle = async (req, res) => {
       numero_seguimiento: envio?.numero_seguimiento ?? null,
       detalle,
       seguimiento: construirSeguimiento(pedido, envio),
-      logistica: envio
-        ? {
-            courier: envio.courier,
-            numero_seguimiento: envio.numero_seguimiento,
-            estado_envio: envio.estado_envio,
-            fecha_despacho: envio.fecha_despacho,
-            fecha_entrega_estimada: envio.fecha_entrega_estimada,
-            fecha_entrega: envio.fecha_entrega,
-            eventos: envio.eventos
-          }
-        : null,
+      logistica: envio,
       reclamos: (mockStored?.event ? [] : RECLAMOS)
         .filter((r) => r.id_pedido === pedido.id_pedido)
         .sort((a, b) => b.id_reclamo - a.id_reclamo)

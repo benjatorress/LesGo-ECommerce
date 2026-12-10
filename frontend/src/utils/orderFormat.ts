@@ -4,7 +4,8 @@ export const ESTADO_META: Record<EstadoPedido, { label: string; bg: string; colo
   recibida:  { label: 'Recibida',  bg: '#FEF9C3', color: '#854D0E' },
   pagada:    { label: 'Pagada',    bg: '#E0F2FE', color: '#0369A1' },
   enviada:   { label: 'Enviada',   bg: '#EDE9FE', color: '#6D28D9' },
-  entregada: { label: 'Entregada', bg: '#DCFCE7', color: '#15803D' }
+  entregada: { label: 'Entregada', bg: '#DCFCE7', color: '#15803D' },
+  cancelada: { label: 'Cancelada', bg: '#FEE2E2', color: '#B91C1C' }
 };
 
 export const ESTADO_ENVIO_LABEL: Record<EstadoEnvio, string> = {

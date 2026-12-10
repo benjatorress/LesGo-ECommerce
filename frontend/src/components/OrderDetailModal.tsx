@@ -186,7 +186,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                 </div>
               ) : (
                 <div className="logistics-empty">
-                  El número de seguimiento aparecerá aquí cuando tu orden sea enviada.
+                  {pedido.estado === 'enviada' || pedido.estado === 'entregada'
+                    ? 'No pudimos obtener el seguimiento en este momento. Vuelve a intentarlo más tarde.'
+                    : 'El número de seguimiento aparecerá aquí cuando tu orden sea enviada.'}
                 </div>
               )}
 
@@ -202,7 +204,9 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
                         <span className="tracking-step-title">{paso.titulo}</span>
                         <span className="tracking-step-desc">{paso.descripcion}</span>
                         <span className="tracking-step-date">
-                          {paso.fecha ? formatFechaHora(paso.fecha) : 'Pendiente'}
+                          {paso.fecha
+                            ? formatFechaHora(paso.fecha)
+                            : paso.completado ? 'Completado' : 'Pendiente'}
                         </span>
                       </div>
                     </li>
@@ -312,7 +316,11 @@ export const OrderDetailModal: React.FC<OrderDetailModalProps> = ({
               ) : (
                 <ul className="claims-list">
                   {pedido.reclamos.map((r) => {
-                    const meta = ESTADO_RECLAMO_META[r.estado];
+                    // Fallback para estados de reclamo fuera del mapa: sin él,
+                    // la lectura de .bg rompe el modal completo.
+                    const meta =
+                      (ESTADO_RECLAMO_META as Record<string, { label: string; bg: string; color: string } | undefined>)[r.estado] ??
+                      { label: r.estado, bg: '#F1F5F9', color: '#475569' };
                     return (
                       <li key={r.id_reclamo} className="claim-item">
                         <div className="claim-item-head">
