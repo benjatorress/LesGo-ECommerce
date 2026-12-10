@@ -41,7 +41,7 @@ export function createApp({
   customers,
   authValidator,
   rrhh,
-  rrhhAuth
+  rrhhAuth,
   logistica,
   logisticaOrders,
   logisticaIntegrationApiKey

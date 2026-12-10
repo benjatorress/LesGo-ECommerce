@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { COMUNAS_CHILE } from '../data/comunasChile.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -91,7 +94,7 @@ export function isValidPhoneCl(value) {
 export function isValidComuna(value) {
   const v = String(value ?? '').trim();
   if (!v) return false;
-  return comunasSet.has(v);
+  return loadComunas().has(v);
 }
 
 export function validateAddress(value) {
@@ -118,5 +121,5 @@ export function comunasByRegion() {
 }
 
 export function allComunas() {
-  return [...comunasList];
+  return COMUNAS_CHILE.flatMap(({ comunas }) => comunas);
 }
