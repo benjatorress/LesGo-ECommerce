@@ -256,6 +256,30 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </section>
 
+      <section className="home-support-section" aria-labelledby="home-support-title">
+        <div className="support-intro">
+          <div className="support-icon-circle">
+            <Package size={22} color="#E52521" />
+          </div>
+          <div>
+            <h2 id="home-support-title" className="section-title">¿Tienes algún problema con tu pedido?</h2>
+            <p className="section-subtitle">
+              Cuéntanos qué pasó y te ayudaremos a resolverlo.
+            </p>
+          </div>
+        </div>
+
+        <a
+          href="http://localhost:5181"
+          className="hero-primary-btn support-link-btn"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <span>Levantar un reclamo</span>
+          <ArrowRight size={17} />
+        </a>
+      </section>
+
       <section className="home-application-section" aria-labelledby="application-title">
         <div className="application-intro">
           <h2 id="application-title" className="section-title">Trabaja con nosotros</h2>

@@ -2523,6 +2523,50 @@
   justify-content: center;
 }
 
+/* Support / Claims Section */
+.home-support-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 24px 28px;
+  background: #FFFFFF;
+  border: 1.5px solid rgba(229, 37, 33, 0.22);
+  border-radius: 24px;
+  box-shadow: var(--shadow-sm);
+}
+
+.support-intro {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.support-icon-circle {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--lego-red-soft);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.support-intro .section-title {
+  font-size: 24px;
+}
+
+.support-intro .section-subtitle {
+  margin-top: 4px;
+}
+
+.support-link-btn {
+  text-decoration: none;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 .application-modal-card {
   max-width: 680px;
   max-height: calc(100vh - 40px);
@@ -2659,6 +2703,17 @@
   .home-application-section {
     gap: 14px;
     padding: 18px;
+  }
+
+  .home-support-section {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 18px;
+  }
+
+  .support-link-btn {
+    align-self: stretch;
+    justify-content: center;
   }
 
   .application-open-btn,
