@@ -191,6 +191,77 @@ export function createPostgresOrderRepository(pool) {
       );
       return rowCount > 0;
     }),
+    // Confirmación de pagos por transferencia. Es el único escritor de
+    // `Pagada` fuera de Stripe: transiciona el pedido y, en la misma
+    // transacción, crea/actualiza la fila de `ecom_pago` que Logística lee
+    // para obtener `pagado_en`. `stripe_session_id = 'transfer-<id>'` es
+    // sintético pero único y estable, así que reintentos y llamadas repetidas
+    // son idempotentes sin chocar con el índice único parcial de pagos abiertos.
+    confirmTransfer: (orderId, { fecha } = {}) => withClient(async (client) => {
+      await client.query('BEGIN');
+      try {
+        const { rows } = await client.query(
+          'SELECT * FROM ecommerce_ventas.ecom_pedido WHERE id_pedido = $1 FOR UPDATE',
+          [orderId]
+        );
+        const pedido = rows[0];
+        if (!pedido) {
+          await client.query('ROLLBACK');
+          return { resultado: 'not_found' };
+        }
+        if (String(pedido.metodo_pago ?? '').trim().toLowerCase() !== 'transferencia') {
+          await client.query('ROLLBACK');
+          return { resultado: 'metodo_no_soportado', pedido: normalize(pedido) };
+        }
+        const estado = String(pedido.estado ?? '').trim().toLowerCase();
+        if (estado === 'pagada') {
+          const pago = await client.query(
+            `SELECT pagado_en FROM ecommerce_ventas.ecom_pago
+             WHERE id_pedido = $1 AND estado = 'pagada'
+             ORDER BY pagado_en DESC NULLS LAST, id_pago DESC
+             LIMIT 1`,
+            [orderId]
+          );
+          await client.query('ROLLBACK');
+          const pagadoEn = pago.rows[0]?.pagado_en
+            ? new Date(pago.rows[0].pagado_en).toISOString()
+            : null;
+          return { resultado: 'ya_confirmado', pedido: normalize(pedido), pagadoEn };
+        }
+        if (estado !== 'pendiente') {
+          await client.query('ROLLBACK');
+          return { resultado: 'estado_no_pagable', pedido: normalize(pedido) };
+        }
+        const actualizado = await client.query(
+          `UPDATE ecommerce_ventas.ecom_pedido SET estado = 'Pagada'
+           WHERE id_pedido = $1 AND lower(estado) = 'pendiente'
+           RETURNING *`,
+          [orderId]
+        );
+        if (!actualizado.rows[0]) {
+          // Otra transacción cambió el estado entre el SELECT y el UPDATE.
+          await client.query('ROLLBACK');
+          return { resultado: 'estado_no_pagable', pedido: normalize(pedido) };
+        }
+        const pagadoEn = fecha ?? new Date().toISOString();
+        await client.query(
+          `INSERT INTO ecommerce_ventas.ecom_pago (id_pedido, stripe_session_id, estado, monto, pagado_en)
+           VALUES ($1, $2, 'pagada', $3, $4)
+           ON CONFLICT (stripe_session_id) DO UPDATE
+             SET estado = 'pagada', pagado_en = EXCLUDED.pagado_en`,
+          [orderId, `transfer-${orderId}`, Number(pedido.monto_total), pagadoEn]
+        );
+        await client.query('COMMIT');
+        return {
+          resultado: 'confirmado',
+          pedido: normalize(actualizado.rows[0]),
+          pagadoEn
+        };
+      } catch (error) {
+        await client.query('ROLLBACK');
+        throw error;
+      }
+    }),
     async discard(orderId) {
       return withClient(async (client) => {
         await client.query('BEGIN');

@@ -2492,7 +2492,8 @@
 
 .home-application-section {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  justify-content: space-between;
   gap: 18px;
   padding: 24px 28px;
   background: #FFFFFF;
@@ -2515,6 +2516,43 @@
 
 .application-intro .section-subtitle {
   margin-top: 0;
+}
+
+.application-open-btn {
+  align-self: flex-start;
+  justify-content: center;
+}
+
+.application-modal-card {
+  max-width: 680px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.application-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 28px;
+}
+
+.application-modal-heading > span {
+  color: #E52521;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+
+.application-modal-heading .modal-title,
+.application-modal-heading p {
+  margin: 0;
+}
+
+.application-modal-heading p {
+  color: #64748B;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .application-form {
@@ -2623,11 +2661,16 @@
     padding: 18px;
   }
 
+  .application-open-btn,
+  .application-submit-btn {
+    align-self: stretch;
+  }
+
   .application-fields-grid {
     grid-template-columns: 1fr;
   }
 
-  .application-submit-btn {
-    align-self: stretch;
+  .application-modal-card {
+    padding: 26px 20px;
   }
 }
