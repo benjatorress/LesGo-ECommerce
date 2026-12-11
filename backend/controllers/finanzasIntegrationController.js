@@ -131,6 +131,12 @@ export const confirmarPagoTransferencia = async (req, res) => {
       referencia_transaccion: referencia
     };
 
+    const paymentWebhooks = req.app.locals.paymentWebhooks;
+    if (!paymentWebhooks || typeof paymentWebhooks.reserveConfirmedOrder !== 'function') {
+      throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No está disponible la reserva de stock.');
+    }
+    await paymentWebhooks.reserveConfirmedOrder(idVenta, Number(pedido.id_cliente));
+
     // El pago ya está confirmado en Ventas: un fallo de Finanzas no debe
     // revertirlo ni responder error (el dinero ya llegó). Se informa `evento`.
     const finanzas = req.app.locals.finanzas;
