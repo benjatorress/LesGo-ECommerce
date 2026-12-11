@@ -365,6 +365,7 @@ export function App() {
       {ventasModalOpen && currentUser && currentUser.acceso_modulo_ventas && (
         <VentasModal
           usuario={currentUser}
+          token={getSession().token ?? ''}
           onClose={() => setVentasModalOpen(false)}
         />
       )}

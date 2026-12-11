@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
-import { enriquecerStock } from '../lib/stockErrors.js';
 
 const parseId = (value) => {
   if (typeof value === 'number') {
@@ -25,42 +24,6 @@ const lineasFromOrder = (stored) => {
     precio_unitario: Number(linea.precio_unitario)
   }));
 };
-
-/**
- * Antes de cobrar: la reserva en Inventario debe seguir PENDIENTE. Si la
- * reserva no existe (race con la liberación) se reintenta una sola vez; si está
- * ANULADA el pedido liberó el stock y se pide uno nuevo.
- */
-async function ensureReservation({ inventory, inventoryMovement, idPedido, stored }) {
-  if (!inventoryMovement || inventoryMovement.mode === 'disabled') {
-    return;
-  }
-  const reserva = await inventoryMovement.getReservation(idPedido);
-  if (reserva?.estado === 'ANULADO') {
-    throw new AppError(409, 'ORDER_RESERVATION_RELEASED', 'El pedido expiró y liberó el stock. Crea un pedido nuevo.');
-  }
-  if (reserva) {
-    return;
-  }
-  const lineas = (stored.detalle?.length ? stored.detalle : (stored.event?.payload?.items ?? [])).map(l => ({
-    id_producto: l.id_producto,
-    cantidad: Number(l.cantidad)
-  }));
-  if (!lineas.length) {
-    throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No se pudo verificar la reserva del pedido.');
-  }
-  try {
-    await inventoryMovement.reserve({ idPedido, lineas });
-  } catch (error) {
-    if (error.code === 'STOCK_UNAVAILABLE') {
-      const nombres = new Map(
-        (stored.event?.payload?.productos ?? []).map(p => [String(p.id_producto), p.nombre])
-      );
-      throw await enriquecerStock(error, lineas, nombres, inventory);
-    }
-    throw error;
-  }
-}
 
 /**
  * Decide qué hacer con un intento de pago que la BD considera abierto según el
@@ -92,7 +55,7 @@ async function revisarSesionAbierta(payments, sessionId) {
  * del body.
  */
 export const postStripeSession = async (req, res) => {
-  const { orders, payments, paymentRepository, inventory, inventoryMovement } = req.app.locals;
+  const { orders, payments, paymentRepository, paymentWebhooks, inventoryMovement } = req.app.locals;
   const idCliente = req.customer.id_cliente;
   const idPedido = parseId(req.body?.id_pedido);
 
@@ -118,8 +81,6 @@ export const postStripeSession = async (req, res) => {
     throw new AppError(409, 'ORDER_NOT_PAYABLE', 'El pedido no está pendiente de pago.');
   }
 
-  await ensureReservation({ inventory, inventoryMovement, idPedido, stored });
-
   const abierto = await paymentRepository.findOpenByOrder(idPedido);
   if (abierto) {
     const revision = await revisarSesionAbierta(payments, abierto.stripe_session_id);
@@ -132,14 +93,16 @@ export const postStripeSession = async (req, res) => {
       });
     }
     if (revision.accion === 'pagado') {
-      const pago = await paymentRepository.markPaid({
+      await paymentWebhooks.handleConfirmedSession({
         sessionId: abierto.stripe_session_id,
-        amountTotal: revision.amountTotal
+        amountTotal: revision.amountTotal,
+        idPedido,
+        idCliente
       });
       return res.status(200).json({
         success: true,
         reutilizada: false,
-        pagado: pago.pago?.estado === 'pagada',
+        pagado: true,
         session: { sessionId: abierto.stripe_session_id, url: null }
       });
     }
@@ -148,7 +111,7 @@ export const postStripeSession = async (req, res) => {
       throw new AppError(409, 'PAYMENT_IN_PROGRESS', 'El pago de este pedido está en proceso.');
     }
     // Sesión inexistente/expirada en Stripe: cerrar el intento local y no abrir
-    // una nueva para un pedido que ya liberó el stock.
+    // otra sesión para el mismo pedido.
     await paymentRepository.markFailed({
       sessionId: abierto.stripe_session_id,
       estado: 'expirada'
@@ -233,10 +196,10 @@ export const getStripeSession = async (req, res) => {
  * POST /api/pagos/stripe/session/:sessionId/cancel
  * Cierra por cancelación un intento de pago abierto cuando el cliente vuelve
  * desde Stripe. Primero expira la sesión en Stripe (barrera contra la carrera
- * pago/cancelación) y sólo entonces libera la reserva y cierra el pedido.
+ * pago/cancelación) y sólo entonces cierra el pedido y libera una reserva si existe.
  */
 export const cancelStripeSession = async (req, res) => {
-  const { orders, payments, paymentRepository, inventoryMovement } = req.app.locals;
+  const { orders, payments, paymentRepository, paymentWebhooks, inventoryMovement } = req.app.locals;
   const sessionId = String(req.params.sessionId ?? '');
   if (!sessionId || sessionId.length > 255) {
     throw new AppError(400, 'INVALID_SESSION_ID', 'El ID de sesión no es válido.');
@@ -288,7 +251,12 @@ export const cancelStripeSession = async (req, res) => {
   } catch (error) {
     const actual = await payments.retrieveCheckoutSession(sessionId).catch(() => null);
     if (actual?.status === 'complete' && actual.paymentStatus === 'paid') {
-      await paymentRepository.markPaid({ sessionId, amountTotal: actual.amountTotal });
+      await paymentWebhooks.handleConfirmedSession({
+        sessionId,
+        amountTotal: actual.amountTotal,
+        idPedido: pago.id_pedido,
+        idCliente: pago.id_cliente
+      });
       return res.json({ success: true, pagado: true, liberada: false });
     }
     if (actual?.status === 'complete') {
@@ -308,10 +276,14 @@ export const cancelStripeSession = async (req, res) => {
     await orders.markCancelled(idPedido);
   }
 
-  // Liberar la reserva salvo que ya estuviera anulada. 404/409 son resultados
-  // de negocio (no había reserva o ya fue despachada); 503/timeout se propaga.
+  // Antes del pago normalmente no hay reserva; si existe una (p. ej. por un
+  // intento anterior), se libera. Si no se pudo consultar, se intenta liberar.
   let liberada = false;
-  if (inventoryMovement && inventoryMovement.mode !== 'disabled' && reserva?.estado !== 'ANULADO') {
+  if (
+    inventoryMovement
+    && inventoryMovement.mode !== 'disabled'
+    && (reservaConsultada ? Boolean(reserva && reserva.estado !== 'ANULADO') : true)
+  ) {
     try {
       const released = await inventoryMovement.release(idPedido);
       liberada = released?.status === 'released';

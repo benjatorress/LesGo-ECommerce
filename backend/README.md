@@ -47,6 +47,26 @@ origen solo para autenticación; ambos endpoints deben pertenecer a la misma
 instancia de RRHH. `RRHH_TIMEOUT_MS` y `RRHH_AUTH_TIMEOUT_MS` controlan sus
 tiempos máximos de espera.
 
+### Métricas del panel de Ventas
+
+`GET /api/ventas/metricas` exige `Authorization: Bearer <JWT de RRHH>`. El
+backend vuelve a validar con RRHH que la sesión esté vigente y tenga acceso a
+Ventas antes de entregar resultados.
+
+- `salesToday`: suma pedidos pagados, enviados o entregados cuya fecha de pedido
+  corresponde al día actual en `America/Santiago`.
+- `closedOrders`: total de pedidos pagados, enviados o entregados.
+- `clientsAttended`: clientes únicos con interacciones CRM asociadas al empleado
+  autenticado, consultados desde `GET /api/interacciones?idEmpleado=<id>`.
+
+CRM no expone una relación formal de clientes asignados a un empleado; por eso
+el panel presenta clientes atendidos, no clientes asignados. El adaptador usa
+`CRM_API_URL` y `CRM_TIMEOUT_MS`.
+
+Si una fuente no responde, sus métricas se devuelven como `null` junto con el
+error específico en `errors.ecommerce` o `errors.crm`; las métricas de la otra
+fuente siguen disponibles.
+
 ---
 
 ## Configuración de Stripe
@@ -205,7 +225,7 @@ cerradas o el botón atrás: marca el pago `expirada`, libera y cancela el pedid
 | `INVENTORY_MOVEMENT_MODE` | no | `disabled` | `disabled` \| `mock` \| `http`. En producción debe ser `http`. |
 | `INVENTORY_MOVEMENT_API_URL` | sí con `http` | — | Origen del backend de Inventario, sin `/api/v1` (ej. `http://host.docker.internal:3000`). |
 | `INVENTORY_API_TOKEN` | sí con `http` | — | Token que Inventario exige al E-Commerce. |
-| `INVENTORY_EGRESS_PATH` | no | `/api/v1/movimientos/reserva` | Ruta de reserva (se llama al crear el pedido). |
+| `INVENTORY_EGRESS_PATH` | no | `/api/v1/movimientos/reserva` | Ruta de reserva tras confirmar el pago con tarjeta o aceptar la transferencia. |
 | `INVENTORY_RELEASE_PATH` | no | `/api/v1/movimientos/liberacion` | Ruta de liberación (expiración/cancelación). |
 | `INVENTORY_RESERVATION_PATH` | no | `/api/v1/reservas` | Consulta del estado de la reserva por `id_pedido`. |
 | `INVENTORY_TIMEOUT_MS` | no | `5000` | Timeout de cada llamada. |
@@ -499,7 +519,9 @@ X-Api-Key: <FINANZAS_INTEGRATION_API_KEY>
 Las transferencias bancarias no pasan por Stripe, así que Ventas no tiene forma
 de enterarse del abono por sí solo. Este endpoint es el **único disparador** que
 marca el pedido `Pagada`, registra `pagado_en` (que Logística lee para armar sus
-OT) y publica `cobro.confirmado` con `metodo_pago: 'transferencia'`.
+OT), reserva el stock y publica `cobro.confirmado` con
+`metodo_pago: 'transferencia'`. Si la reserva falla, la confirmación responde
+`500`; repetir la llamada reintenta la reserva sin duplicarla.
 
 ```http
 POST /api/integracion/ventas/:id_venta/confirmar-pago

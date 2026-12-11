@@ -188,30 +188,6 @@ export async function createOrder({
     result = await orders.create(order, lines, { key, fingerprint, payload });
   }
 
-  const nombres = new Map(
-    (result.event?.payload?.productos ?? snapshots ?? [])
-      .map((p) => [String(p.id_producto), p.nombre])
-  );
-
-  try {
-    await inventoryMovement.reserve({
-      idPedido: result.pedido.id_pedido,
-      lineas: result.detalle.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad }))
-    });
-  } catch (error) {
-    // Solo se descarta una creación nueva. En un replay el pedido puede tener
-    // pagos o historia que no deben borrarse.
-    const descartable = ['STOCK_UNAVAILABLE', 'PRODUCT_NOT_FOUND'].includes(error.code);
-    if (descartable && !result.replay) {
-      await orders.discard(result.pedido.id_pedido);
-    }
-    if (error.code === 'STOCK_UNAVAILABLE') {
-      throw await enriquecerStock(error, result.detalle, nombres, inventory);
-    }
-    // 503 (Inventario caído) y 409 de pedido liberado: el pedido se conserva.
-    throw error;
-  }
-
   if (result.event.fingerprint !== fingerprint) {
     throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'La clave ya corresponde a otra solicitud.');
   }

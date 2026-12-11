@@ -29,6 +29,8 @@ import crmIntentionRoutes from './routes/crmIntentionRoutes.js';
 import postulacionesRoutes from './routes/postulacionesRoutes.js';
 import { createRrhhAdapter } from './services/rrhhService.js';
 import { createRrhhAuthAdapter } from './services/rrhhAuthService.js';
+import { createCrmMetricsAdapter } from './services/crmMetricsService.js';
+import salesMetricsRoutes from './routes/salesMetricsRoutes.js';
 
 export function createApp({
   inventory,
@@ -44,6 +46,7 @@ export function createApp({
   authValidator,
   rrhh,
   rrhhAuth,
+  crmMetrics,
   logistica,
   logisticaOrders,
   logisticaIntegrationApiKey,
@@ -92,6 +95,7 @@ export function createApp({
   });
   app.locals.rrhh = rrhh || createRrhhAdapter(process.env);
   app.locals.rrhhAuth = rrhhAuth || createRrhhAuthAdapter(process.env);
+  app.locals.crmMetrics = crmMetrics || createCrmMetricsAdapter(process.env);
   app.locals.paymentWebhooks = createStripeWebhookService({
     paymentRepository: app.locals.paymentRepository,
     orders: app.locals.orders,
@@ -123,6 +127,7 @@ export function createApp({
     finanzas: app.locals.finanzas.mode
   }));
   app.use('/api/auth', authRoutes);
+  app.use('/api/ventas', salesMetricsRoutes);
   app.use('/api/productos', productosRoutes);
   app.use('/api/products', productosRoutes);
   app.use('/api/carrito', carritoRoutes);

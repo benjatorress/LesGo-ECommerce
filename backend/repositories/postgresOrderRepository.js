@@ -117,6 +117,23 @@ export function createPostgresOrderRepository(pool) {
         crm_status: order.crm_status ?? 'not_registered'
       }));
     }),
+    getSalesMetrics: () => withClient(async client => {
+      const { rows } = await client.query(`
+        SELECT
+          COALESCE(SUM(p.monto_total) FILTER (
+            WHERE p.fecha_pedido = (CURRENT_TIMESTAMP AT TIME ZONE 'America/Santiago')::date
+              AND lower(p.estado) IN ('pagada', 'enviada', 'entregada')
+          ), 0)::float AS "salesToday",
+          COUNT(*) FILTER (
+            WHERE lower(p.estado) IN ('pagada', 'enviada', 'entregada')
+          )::int AS "closedOrders"
+        FROM ecommerce_ventas.ecom_pedido p
+      `);
+      return {
+        salesToday: Number(rows[0]?.salesToday ?? 0),
+        closedOrders: Number(rows[0]?.closedOrders ?? 0)
+      };
+    }),
     async create(order, lines, event) {
       return withClient(async client => {
         await client.query('BEGIN');
