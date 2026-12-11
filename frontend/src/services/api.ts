@@ -416,3 +416,40 @@ export async function loginEmpleadoApi(credentials: LoginCredentials): Promise<A
     };
   }
 }
+
+export async function loginWithRrhhSessionApi(accessToken: string): Promise<AuthResponse> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/rrhh-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accessToken })
+    });
+    const data = await response.json();
+
+    if (!response.ok || !data.success || !data.token || !data.usuario) {
+      return {
+        success: false,
+        message: data.message || 'No se pudo validar la sesión de RRHH.',
+        reason: response.status === 401 ? 'invalid_credentials'
+          : response.status === 403 ? 'access_denied'
+            : 'unknown_error',
+        statusHttp: response.status
+      };
+    }
+
+    saveSession(data.token, data.usuario);
+    return {
+      success: true,
+      message: data.message || 'Sesión iniciada con RRHH.',
+      token: data.token,
+      usuario: data.usuario,
+      statusHttp: response.status
+    };
+  } catch {
+    return {
+      success: false,
+      message: 'No se pudo conectar con el servidor de autenticación.',
+      reason: 'network_error'
+    };
+  }
+}
