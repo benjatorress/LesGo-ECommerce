@@ -193,10 +193,11 @@ export const getPedidoDetalle = async (req, res) => {
 };
 
 export const postPedido = async (req, res) => {
-  const { inventory, inventoryMovement, orders, crm } = req.app.locals;
+  const { inventory, inventoryMovement, orders, crm, finanzas } = req.app.locals;
   // Con tarjeta el CRM se difiere: lo sincroniza el webhook cuando el pago se
   // confirma, para no registrar pedidos que el cliente abandone.
   const pagoConTarjeta = req.body?.metodo_pago === 'tarjeta';
+  const pagoConTransferencia = req.body?.metodo_pago === 'transferencia';
   const result = await createOrder({
     body: req.body,
     customer: req.customer,
@@ -205,13 +206,16 @@ export const postPedido = async (req, res) => {
     inventoryMovement,
     orders,
     crm,
+    finanzas,
     deferCrm: pagoConTarjeta
   });
   const message = pagoConTarjeta
     ? 'Pedido creado en estado Pendiente; queda pendiente de pago.'
-    : result.crmStatus === 'pending'
-      ? 'Pedido creado en estado Pendiente. Sincronización CRM pendiente; no se ha procesado ningún pago.'
-      : 'Pedido creado en estado Pendiente; no se ha procesado ningún pago.';
+    : pagoConTransferencia && result.pedido?.estado === 'Pagada'
+      ? 'Pedido registrado y marcado como Pagado.'
+      : result.crmStatus === 'pending'
+        ? 'Pedido creado en estado Pendiente. Sincronización CRM pendiente; no se ha procesado ningún pago.'
+        : 'Pedido creado en estado Pendiente; no se ha procesado ningún pago.';
 
   res.status(result.replay ? 200 : 201).json({
     success: true,
