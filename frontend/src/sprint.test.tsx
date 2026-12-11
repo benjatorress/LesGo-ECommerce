@@ -131,6 +131,7 @@ it('carrito → checkout: resumen actual, formulario y confirmación sin pago ni
   window.history.replaceState({}, '', '/?view=cart');
   const fetchMock = vi.fn((url: string) => {
     if (String(url).includes('/productos')) return Promise.resolve(Response.json({ success: true, productos: [product] }));
+    if (String(url).includes('/crm/intencion-compra')) return Promise.resolve(Response.json({ success: true, intention: { id: 'intention_test_1', status: 'registrado' } }));
     if (String(url).includes('/pedidos')) return Promise.resolve(Response.json({ success: false, message: 'Error de confirmación simulado' }, { status: 400 }));
     return Promise.resolve(Response.json({}));
   });

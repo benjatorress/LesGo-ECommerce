@@ -209,6 +209,7 @@ describe('checkout con tarjeta', () => {
     iniciarSesionCliente();
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') {
         return json(
           {
@@ -217,7 +218,7 @@ describe('checkout con tarjeta', () => {
             message: 'No hay stock suficiente para completar el pedido.',
             details: { lineas: [{ id_producto: product.id, nombre: product.name, solicitado: 2, reservado: 0, disponible: 3 }] }
           },
-         409
+          409
         );
       }
       if (url.endsWith('/api/pagos/stripe/session')) return json({ success: false, message: 'No debería llamarse' }, 500);
@@ -242,6 +243,7 @@ describe('checkout con tarjeta', () => {
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pagos/stripe/session')) {
         return json(
           {
@@ -273,6 +275,7 @@ describe('checkout con tarjeta', () => {
     const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>((url, init) => {
       if (url.endsWith('/api/carrito') && (init?.method ?? 'GET') === 'GET') return json(carritoGuardado);
       if (url.endsWith('/api/pedidos') && init?.method === 'POST') return json(pedidoCreado, 201);
+      if (url.endsWith('/api/crm/intencion-compra') && init?.method === 'POST') return json(intencionRegistrada, 201);
       if (url.endsWith('/api/pagos/stripe/session')) {
         return json(
           { success: false, code: 'ORDER_EXPIRED', message: 'La sesión de pago expiró y el stock fue liberado. Crea un pedido nuevo.' },
