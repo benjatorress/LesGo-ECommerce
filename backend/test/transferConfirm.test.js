@@ -24,7 +24,7 @@ const pedidoTransferencia = (overrides = {}) => ({
 
 // Repositorio real en memoria con un pedido de transferencia inyectado, para
 // ejercitar la lógica de `confirmTransfer` (no un stub).
-const repoConPedidos = (pedidos) => createMockOrderRepository({ pedidos, detalles: [] });
+const repoConPedidos = (pedidos, detalles = []) => createMockOrderRepository({ pedidos, detalles });
 
 const lectorFalso = () => ({
   mode: 'mock',
@@ -50,10 +50,11 @@ const finanzasEspia = (impl) => {
   };
 };
 
-const servidor = async (t, { orders, finanzas, apiKey = API_KEY } = {}) => {
+const servidor = async (t, { orders, finanzas, inventoryMovement, apiKey = API_KEY } = {}) => {
   const app = createApp({
     orders,
     finanzas,
+    inventoryMovement,
     logisticaOrders: lectorFalso(),
     finanzasIntegrationApiKey: apiKey
   });
@@ -104,9 +105,19 @@ test('transferencia: 503 cerrado si la clave de integración no está configurad
 
 test('transferencia: confirma el pedido, lo marca Pagada y emite cobro.confirmado', async (t) => {
   const pedidos = [pedidoTransferencia()];
-  const orders = repoConPedidos(pedidos);
+  const orders = repoConPedidos(pedidos, [
+    { id_pedido: 10294, id_producto: 'lego-city-station', cantidad: 2, precio_unitario: 89990 }
+  ]);
+  const reservas = [];
+  const inventoryMovement = {
+    mode: 'mock',
+    async reserve(input) {
+      reservas.push(input);
+      return { status: 'reserved' };
+    }
+  };
   const { state, client: finanzas } = finanzasEspia();
-  const base = await servidor(t, { orders, finanzas });
+  const base = await servidor(t, { orders, finanzas, inventoryMovement });
 
   const response = await confirmar(base);
   assert.equal(response.status, 200);
@@ -123,6 +134,10 @@ test('transferencia: confirma el pedido, lo marca Pagada y emite cobro.confirmad
   // El pedido quedó Pagada con el `pagado_en` informado.
   assert.equal(pedidos[0].estado, 'Pagada');
   assert.equal(pedidos[0].pagado_en, body.pagado_en);
+  assert.deepEqual(reservas, [{
+    idPedido: 10294,
+    lineas: [{ id_producto: 'lego-city-station', cantidad: 2 }]
+  }]);
 
   // El evento lleva el contrato que espera Finanzas.
   assert.equal(state.llamadas.length, 1);
@@ -137,6 +152,37 @@ test('transferencia: confirma el pedido, lo marca Pagada y emite cobro.confirmad
     fecha_confirmacion: body.pagado_en,
     referencia_transaccion: 'transfer-10294'
   });
+});
+
+test('transferencia: si falla la reserva, la confirmación repetida reintenta', async (t) => {
+  const pedidos = [pedidoTransferencia()];
+  const orders = repoConPedidos(pedidos, [
+    { id_pedido: 10294, id_producto: 'lego-city-station', cantidad: 2, precio_unitario: 89990 }
+  ]);
+  let reserveCalls = 0;
+  const inventoryMovement = {
+    mode: 'mock',
+    async reserve() {
+      reserveCalls += 1;
+      if (reserveCalls === 1) {
+        throw new Error('Inventario temporalmente caído');
+      }
+      return { status: 'reserved' };
+    }
+  };
+  const { state, client: finanzas } = finanzasEspia();
+  const base = await servidor(t, { orders, finanzas, inventoryMovement });
+
+  const first = await confirmar(base);
+  assert.equal(first.status, 500);
+  assert.equal((await first.json()).code, 'INVENTORY_RESERVATION_FAILED');
+  assert.equal(pedidos[0].estado, 'Pagada');
+  assert.equal(state.llamadas.length, 0);
+
+  const retry = await confirmar(base);
+  assert.equal(retry.status, 200);
+  assert.equal(reserveCalls, 2);
+  assert.equal(state.llamadas.length, 1);
 });
 
 test('transferencia: usa fecha_confirmacion y referencia_transaccion del body', async (t) => {
