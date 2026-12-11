@@ -251,6 +251,16 @@ export function createPostgresOrderRepository(pool) {
              SET estado = 'pagada', pagado_en = EXCLUDED.pagado_en`,
           [orderId, `transfer-${orderId}`, Number(pedido.monto_total), pagadoEn]
         );
+        await client.query(
+          `WITH nueva AS (
+             SELECT nextval('ecommerce_ventas.venta_id_venta_seq') AS id
+           )
+           INSERT INTO ecommerce_ventas.ecom_venta (id_venta, id_pedido, fecha_emision, folio_factura, total_neto)
+           SELECT id, $1, CURRENT_DATE, 'F-WEB-' || lpad((1000 + id)::text, 6, '0'), round($2::numeric / 1.19)
+           FROM nueva
+           ON CONFLICT (id_pedido) DO NOTHING`,
+          [orderId, Number(pedido.monto_total)]
+        );
         await client.query('COMMIT');
         return {
           resultado: 'confirmado',

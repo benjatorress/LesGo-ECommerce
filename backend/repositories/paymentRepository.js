@@ -366,6 +366,19 @@ export function createPostgresPaymentRepository(pool) {
              WHERE id_pedido = $1 AND estado = 'Pendiente'`,
             [pagado[0].id_pedido]
           );
+          // Registro de la venta ERP. El id_venta sale de su secuencia propia y el
+          // folio se deriva de ella (F-WEB-<1000+id_venta>). El neto despeja el
+          // IVA 19% del total. Idempotente por pedido.
+          await client.query(
+            `WITH nueva AS (
+               SELECT nextval('ecommerce_ventas.venta_id_venta_seq') AS id
+             )
+             INSERT INTO ecommerce_ventas.ecom_venta (id_venta, id_pedido, fecha_emision, folio_factura, total_neto)
+             SELECT id, $1, CURRENT_DATE, 'F-WEB-' || lpad((1000 + id)::text, 6, '0'), round($2::numeric / 1.19)
+             FROM nueva
+             ON CONFLICT (id_pedido) DO NOTHING`,
+            [pagado[0].id_pedido, Number(pagado[0].monto)]
+          );
           await client.query('COMMIT');
           return { transitioned: true, pago: normalizePago(pagado[0]) };
         } catch (error) {
