@@ -10,6 +10,7 @@ services:
       - PORT=5000
       - NODE_ENV=development
       - CRM_AUTH_URL=http://host.docker.internal:3000
+      - CRM_API_URL=http://host.docker.internal:3000
       - RRHH_AUTH_URL=http://host.docker.internal:3002
     extra_hosts:
       - "host.docker.internal:host-gateway"
