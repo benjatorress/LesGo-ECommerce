@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { afterEach } from 'node:test';
-import { AppError } from '../lib/errors.js';
 import { createOrder, visualOrder } from '../services/orderService.js';
 import { createMockOrderRepository } from '../repositories/orderRepository.js';
 import { createPostgresOrderRepository } from '../repositories/postgresOrderRepository.js';
@@ -39,7 +38,7 @@ const dependencies = () => ({
   crm: createCrmAdapter({ CRM_MODE: 'mock' })
 });
 
-test('pedido válido, precio adulterado ignorado, Pendiente y líneas recuperables', async () => {
+test('pedido válido no reserva stock antes del pago y conserva precios calculados', async () => {
   const deps = dependencies();
   const payload = body();
   payload.items[0].precio_unitario = 1;
@@ -51,8 +50,25 @@ test('pedido válido, precio adulterado ignorado, Pendiente y líneas recuperabl
   assert.equal(result.detalle[0].precio_unitario, 89990);
   assert.equal(result.crmStatus, 'mock');
   assert.equal((await deps.orders.get(1, result.pedido.id_pedido)).detalle.length, 1);
-  // La reserva al crear el pedido descuenta el stock en Inventario (modo mock).
-  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes - 2);
+  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes);
+});
+test('pedido por transferencia no crea una reserva de stock', async () => {
+  const deps = dependencies();
+  const stockAntes = (await deps.inventory.get('lego-city-station')).stock;
+  let reservas = 0;
+  deps.inventoryMovement.reserve = async () => {
+    reservas += 1;
+    throw new Error('No se debe reservar para transferencia');
+  };
+
+  const result = await createOrder({
+    ...deps,
+    body: { ...body(), metodo_pago: 'transferencia' }
+  });
+
+  assert.equal(result.pedido.estado, 'Pendiente');
+  assert.equal(reservas, 0);
+  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes);
 });
 test('carrito vacío, cantidades inválidas, producto inexistente y stock insuficiente', async () => {
   for (const cantidad of [0, -1, 1.5, '2', null, 10001]) {
@@ -105,51 +121,16 @@ test('stock insuficiente responde STOCK_UNAVAILABLE con detalle por línea', asy
   });
 });
 
-test('si la reserva falla por stock, el pedido no queda persistido', async () => {
+test('crear pedido no intenta reservar aunque Inventario no permita reservas', async () => {
   const deps = dependencies();
-  deps.inventoryMovement = {
-    mode: 'mock',
-    async reserve() {
-      throw new AppError(409, 'STOCK_UNAVAILABLE', 'Sin stock.', {
-        lineas: [{ id_producto: 'lego-city-station', solicitado: 2, reservado: 0, disponible: 0 }]
-      });
-    }
+  let reserveCalls = 0;
+  deps.inventoryMovement.reserve = async () => {
+    reserveCalls += 1;
+    throw new Error('Inventario no disponible');
   };
-  await assert.rejects(createOrder({ ...deps, body: body() }), { code: 'STOCK_UNAVAILABLE' });
-  assert.equal((await deps.orders.list(1)).length, 0);
-});
-
-test('si Inventario no responde, el pedido se conserva y el reintento reserva', async () => {
-  const deps = dependencies();
-  let caido = true;
-  deps.inventoryMovement = {
-    mode: 'mock',
-    async reserve(input) {
-      if (caido) throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'Caído.');
-      return { status: 'reserved', idPedido: input.idPedido };
-    }
-  };
-  await assert.rejects(createOrder({ ...deps, body: body() }), { status: 503 });
-  const pedido = (await deps.orders.list(1))[0];
-  assert.ok(pedido, 'el pedido se conserva para reintentar');
-  caido = false;
-  const replay = await createOrder({ ...deps, body: body() });
-  assert.equal(replay.pedido.id_pedido, pedido.id_pedido);
-  assert.equal(replay.replay, true);
-});
-
-test('un pedido liberado no se descarta y no se vuelve a reservar', async () => {
-  const deps = dependencies();
-  deps.inventoryMovement = {
-    mode: 'mock',
-    async reserve() {
-      throw new AppError(409, 'ORDER_RESERVATION_RELEASED', 'El pedido fue cancelado; crea un pedido nuevo.');
-    }
-  };
-  await assert.rejects(
-    createOrder({ ...deps, body: body() }),
-    (error) => error.code === 'ORDER_RESERVATION_RELEASED'
-  );
+  const result = await createOrder({ ...deps, body: body() });
+  assert.equal(result.pedido.estado, 'Pendiente');
+  assert.equal(reserveCalls, 0);
   assert.equal((await deps.orders.list(1)).length, 1);
 });
 test('CRM HTTP envía datos de cliente, clave idempotente y distingue fallo', async () => {
