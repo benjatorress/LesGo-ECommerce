@@ -14,7 +14,7 @@ import { InfoModal } from './components/InfoModal';
 import { PostulacionModal } from './components/PostulacionModal';
 import { VentasModal } from './components/VentasModal';
 import type { Product } from './data/products';
-import { getSession, clearSession, getCarritoApi, addCarritoItemApi, type Usuario } from './services/api';
+import { getSession, clearSession, getCarritoApi, addCarritoItemApi, loginWithRrhhSessionApi, type Usuario } from './services/api';
 import { crearPedidoApi } from './services/pedidosApi';
 import { crearSesionPagoApi, redirigirAStripe } from './services/pagosApi';
 import { registrarIntencionCompraApi } from './services/crmIntentionApi';
@@ -39,6 +39,25 @@ export function App() {
 
   // Estado de usuario autenticado (cargado de LocalStorage si existe)
   const [currentUser, setCurrentUser] = useState<Usuario | null>(() => getSession().usuario);
+
+  useEffect(() => {
+    const match = window.location.hash.match(/^#token=(.+)$/);
+    if (!match) return;
+
+    const accessToken = decodeURIComponent(match[1]);
+    window.history.replaceState({}, '', window.location.pathname + window.location.search);
+    void loginWithRrhhSessionApi(accessToken).then((result) => {
+      if (result.success && result.usuario) {
+        setCurrentUser(result.usuario);
+        setVentasModalOpen(true);
+        showNotification(`¡Bienvenido(a) ${result.usuario.nombre}! Panel de empleado abierto.`);
+      } else {
+        clearSession();
+        setCurrentUser(null);
+        showNotification(result.message);
+      }
+    });
+  }, []);
 
   const { cartItems, totalItems, addToCart, updateQuantity, removeItem, replaceCart, mergeCart, clearCart } = useCart();
 
