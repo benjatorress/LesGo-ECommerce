@@ -832,7 +832,7 @@ function paymentsSetup({ crmFails = false } = {}) {
   const pedidos = [];
   const orders = createMockOrderRepository({ pedidos, detalles: [] });
   const inventory = createInventoryService({ INVENTORY_MODE: 'mock' });
-  const inventoryMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  const inventoryMovement = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
   const paymentRepository = createMockPaymentRepository();
   // CRM mock real detrás de un contador: en la creación queda 'mock' (no
   // 'synced'), así el webhook reintenta la sincronización una única vez.
@@ -1001,7 +1001,7 @@ test('endpoints: post /pagos/stripe/session re-reserva cuando la reserva no exis
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
 
-  const missingMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  const missingMovement = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
   const app = createApp({
     orders: setup.orders,
     inventory: setup.inventory,
@@ -1683,7 +1683,7 @@ test('webhook: release falla responde 500 y el reintento con el servicio sano li
   await OPEN_PAYMENT(setup, pedido);
   const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
 
-  const failingMovement = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  const failingMovement = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
   failingMovement.release = async () => { throw new Error('Inventario caído'); };
 
   const app = createApp({
@@ -1721,18 +1721,18 @@ test('webhook: release falla responde 500 y el reintento con el servicio sano li
 test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/reserva y conflicto 409', async () => {
   const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
 
-  // 1. Modo inválido o falta de token en http falla al instanciar
-  assert.throws(() => createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'invalido' }));
+  // 1. Modo de Inventario inválido o falta de token para HTTP falla al instanciar.
+  assert.throws(() => createInventoryMovementService({ INVENTORY_MODE: 'invalido' }));
   assert.throws(() => createInventoryMovementService({
-    INVENTORY_MOVEMENT_MODE: 'http',
-    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000'
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://localhost:3000'
   }), /INVENTORY_API_TOKEN/);
 
-  // 2. Modo http envía el payload exacto esperado por Grupo 2 con Bearer token
+  // 2. El modo de catálogo HTTP activa automáticamente los movimientos.
   let sentRequest;
   const httpService = createInventoryMovementService({
-    INVENTORY_MOVEMENT_MODE: 'http',
-    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://localhost:3000/',
     INVENTORY_API_TOKEN: 'clave-secreta-ecommerce-123'
   }, async (url, init) => {
     sentRequest = { url, init };
@@ -1759,8 +1759,8 @@ test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/
 
   // 4. Si Inventario responde 409 (sin stock disponible), registra el conflicto en history
   const conflictService = createInventoryMovementService({
-    INVENTORY_MOVEMENT_MODE: 'http',
-    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://localhost:3000',
     INVENTORY_API_TOKEN: 'clave-secreta-ecommerce-123'
   }, async () => Response.json({ statusCode: 409, message: 'Stock insuficiente' }, { status: 409 }));
 
@@ -1774,8 +1774,8 @@ test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/
 test('inventoryMovement: reserve con 409 de pedido cancelado y lookup de reserva', async () => {
   const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
   const create = (fetchImpl) => createInventoryMovementService({
-    INVENTORY_MOVEMENT_MODE: 'http',
-    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://localhost:3000',
     INVENTORY_API_TOKEN: 'clave'
   }, fetchImpl);
 
@@ -1801,8 +1801,8 @@ test('inventoryMovement: reserve con 409 de pedido cancelado y lookup de reserva
 test('inventoryMovement: release 201, 404, 409, 401 y caída de Inventario', async () => {
   const { createInventoryMovementService } = await import('../services/inventoryMovementService.js');
   const create = (fetchImpl) => createInventoryMovementService({
-    INVENTORY_MOVEMENT_MODE: 'http',
-    INVENTORY_MOVEMENT_API_URL: 'http://localhost:3000',
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://localhost:3000',
     INVENTORY_API_TOKEN: 'clave'
   }, fetchImpl);
 
@@ -1828,7 +1828,7 @@ test('inventoryMovement: mock reserva, libera y consulta estado', async () => {
   const producto = PRODUCTOS.find((p) => p.id === 'lego-city-station');
   const stockInicial = producto.stock;
 
-  const mockService = createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' });
+  const mockService = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
 
   const reserva = await mockService.reserve({ idPedido: 16, lineas: [{ id_producto: 'lego-city-station', cantidad: 2 }] });
   assert.equal(reserva.status, 'reserved');

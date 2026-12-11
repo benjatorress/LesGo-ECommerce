@@ -34,7 +34,7 @@ const dependencies = () => ({
   customer,
   key: 'test-key-123',
   inventory: createInventoryService({ INVENTORY_MODE: 'mock' }),
-  inventoryMovement: createInventoryMovementService({ INVENTORY_MOVEMENT_MODE: 'mock' }),
+  inventoryMovement: createInventoryMovementService({ INVENTORY_MODE: 'mock' }),
   orders: createMockOrderRepository({ pedidos: [], detalles: [] }),
   crm: createCrmAdapter({ CRM_MODE: 'mock' })
 });
@@ -54,6 +54,59 @@ test('pedido válido, precio adulterado ignorado, Pendiente y líneas recuperabl
   // La reserva al crear el pedido descuenta el stock en Inventario (modo mock).
   assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes - 2);
 });
+
+test('createOrder reserva en Inventario HTTP usando el contrato de movimientos', async () => {
+  const payload = body();
+  payload.items = [{ id_producto: '7', cantidad: 2 }];
+  const inventory = {
+    async get(id) {
+      assert.equal(id, '7');
+      return { id: '7', name: 'Set de prueba', code: 'TEST-7', image: '', price: 10, stock: 5 };
+    }
+  };
+  const pedidos = [];
+  const detalles = [];
+  const orders = createMockOrderRepository({ pedidos, detalles });
+  let stockDisponible = 5;
+  let requestCapturada;
+  const inventoryMovement = createInventoryMovementService({
+    INVENTORY_MODE: 'catalog-http',
+    INVENTORY_API_URL: 'http://inventario-api:3000',
+    INVENTORY_API_TOKEN: 'token-solo-de-prueba'
+  }, async (url, init) => {
+    requestCapturada = { url, init };
+    const requestBody = JSON.parse(init.body);
+    const cantidad = requestBody.lineas[0].cantidad;
+    stockDisponible -= cantidad;
+    return Response.json({
+      id_movimiento: 123,
+      id_pedido: requestBody.id_pedido,
+      estado: 'PENDIENTE',
+      detalles: requestBody.lineas
+    }, { status: 201 });
+  });
+
+  const result = await createOrder({
+    body: payload,
+    customer,
+    key: 'http-reserve-test-1',
+    inventory,
+    inventoryMovement,
+    orders,
+    crm: {},
+    deferCrm: true
+  });
+
+  assert.equal(result.pedido.estado, 'Pendiente');
+  assert.equal(requestCapturada.url, 'http://inventario-api:3000/api/v1/movimientos/reserva');
+  assert.equal(requestCapturada.init.headers.Authorization, 'Bearer token-solo-de-prueba');
+  assert.deepEqual(JSON.parse(requestCapturada.init.body), {
+    id_pedido: result.pedido.id_pedido,
+    lineas: [{ id_producto: 7, cantidad: 2 }]
+  });
+  assert.equal(stockDisponible, 3);
+});
+
 test('carrito vacío, cantidades inválidas, producto inexistente y stock insuficiente', async () => {
   for (const cantidad of [0, -1, 1.5, '2', null, 10001]) {
     const payload = body();

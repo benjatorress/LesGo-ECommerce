@@ -198,17 +198,20 @@ El webhook `checkout.session.expired` es la red de seguridad para pestañas
 cerradas o el botón atrás: marca el pago `expirada`, libera y cancela el pedido,
 **salvo** que el pago ya esté `cancelada` (la reserva ya se liberó).
 
-### Variables de movimiento de Inventario
+### Reserva de stock en Inventario
 
-| Variable | Obligatoria | Default | Para qué |
-|---|---|---|---|
-| `INVENTORY_MOVEMENT_MODE` | no | `disabled` | `disabled` \| `mock` \| `http`. En producción debe ser `http`. |
-| `INVENTORY_MOVEMENT_API_URL` | sí con `http` | — | Origen del backend de Inventario, sin `/api/v1` (ej. `http://host.docker.internal:3000`). |
-| `INVENTORY_API_TOKEN` | sí con `http` | — | Token que Inventario exige al E-Commerce. |
-| `INVENTORY_EGRESS_PATH` | no | `/api/v1/movimientos/reserva` | Ruta de reserva (se llama al crear el pedido). |
-| `INVENTORY_RELEASE_PATH` | no | `/api/v1/movimientos/liberacion` | Ruta de liberación (expiración/cancelación). |
-| `INVENTORY_RESERVATION_PATH` | no | `/api/v1/reservas` | Consulta del estado de la reserva por `id_pedido`. |
-| `INVENTORY_TIMEOUT_MS` | no | `5000` | Timeout de cada llamada. |
+Los movimientos usan la configuración existente del catálogo, sin variables
+`INVENTORY_MOVEMENT_*`:
+
+- `INVENTORY_MODE=mock` mantiene reservas simuladas en memoria.
+- `INVENTORY_MODE=http` o `catalog-http` activa automáticamente la integración
+  HTTP con `INVENTORY_API_URL` e `INVENTORY_API_TOKEN`.
+- Las rutas están fijadas al contrato de Inventario:
+  `POST /api/v1/movimientos/reserva`,
+  `POST /api/v1/movimientos/liberacion` y `GET /api/v1/reservas`.
+- Si se configura un modo HTTP sin URL o sin token, el backend falla al iniciar
+  en vez de aceptar pedidos sin reserva.
+- `INVENTORY_TIMEOUT_MS` controla el timeout de cada llamada.
 
 ## Catálogo desde la API de Inventario (`catalog-http`)
 

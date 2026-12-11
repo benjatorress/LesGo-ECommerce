@@ -2,32 +2,36 @@ import { PRODUCTOS } from '../data/productosData.js';
 import { createHttpClient, configuredUrl } from './httpClient.js';
 import { AppError } from '../lib/errors.js';
 
+const RESERVE_PATH = '/api/v1/movimientos/reserva';
+const RELEASE_PATH = '/api/v1/movimientos/liberacion';
+const RESERVATION_PATH = '/api/v1/reservas';
+
 export function createInventoryMovementService(env = process.env, fetchImpl = fetch) {
-  const MODES = ['disabled', 'mock', 'http'];
-  const mode = env.INVENTORY_MOVEMENT_MODE || 'disabled';
-  if (!MODES.includes(mode)) {
-    throw new Error('INVENTORY_MOVEMENT_MODE inválido');
+  const inventoryMode = env.INVENTORY_MODE || 'mock';
+  if (!['mock', 'http', 'catalog-http'].includes(inventoryMode)) {
+    throw new Error('INVENTORY_MODE inválido');
   }
+  const mode = inventoryMode === 'mock' ? 'mock' : 'http';
   if (env.NODE_ENV === 'production' && mode !== 'http') {
-    throw new Error('INVENTORY_MOVEMENT_MODE debe ser http en producción');
+    throw new Error('INVENTORY_MODE debe ser http o catalog-http en producción');
   }
   if (mode === 'http') {
-    if (!env.INVENTORY_MOVEMENT_API_URL?.trim()) {
-      throw new Error('INVENTORY_MOVEMENT_API_URL es obligatorio cuando INVENTORY_MOVEMENT_MODE=http');
+    if (!env.INVENTORY_API_URL?.trim()) {
+      throw new Error('INVENTORY_API_URL es obligatorio para reservar stock en Inventario');
     }
     if (!env.INVENTORY_API_TOKEN?.trim()) {
-      throw new Error('INVENTORY_API_TOKEN es obligatorio cuando INVENTORY_MOVEMENT_MODE=http');
+      throw new Error('INVENTORY_API_TOKEN es obligatorio para reservar stock en Inventario');
     }
   }
 
-  const base = mode === 'http' ? env.INVENTORY_MOVEMENT_API_URL : null;
+  const base = mode === 'http' ? env.INVENTORY_API_URL : null;
   const reserveUrl = mode === 'http'
-    ? configuredUrl(base, env.INVENTORY_EGRESS_PATH || '/api/v1/movimientos/reserva')
+    ? configuredUrl(base, RESERVE_PATH)
     : null;
   const releaseUrl = mode === 'http'
-    ? configuredUrl(base, env.INVENTORY_RELEASE_PATH || '/api/v1/movimientos/liberacion')
+    ? configuredUrl(base, RELEASE_PATH)
     : null;
-  const lookupPath = env.INVENTORY_RESERVATION_PATH || '/api/v1/reservas';
+  const lookupPath = RESERVATION_PATH;
 
   const request = createHttpClient({
     timeout: Number(env.INVENTORY_TIMEOUT_MS || 5000),
