@@ -983,42 +983,69 @@ test('endpoints: 401 sin sesión, 404 pedido ajeno, 409 método y estado, 201 y 
   });
 });
 
-test('endpoints: post /pagos/stripe/session con reserva liberada responde 409 ORDER_RESERVATION_RELEASED', async t => {
+test('endpoints: crear checkout no reserva stock antes de confirmar el pago', async t => {
   const setup = paymentsSetup();
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
   const pedido = await seedOrder(setup);
-  await setup.inventoryMovement.release(pedido.id_pedido);
+  let reserveCalls = 0;
+  const reserve = setup.inventoryMovement.reserve.bind(setup.inventoryMovement);
+  setup.inventoryMovement.reserve = async (...args) => {
+    reserveCalls += 1;
+    return reserve(...args);
+  };
 
   await withServer(t, setup.app, async base => {
     const login = await loginAs(base);
     const response = await postSession(base, login.token, { id_pedido: pedido.id_pedido });
-    assert.equal(response.status, 409);
-    const data = await response.json();
-    assert.equal(data.code, 'ORDER_RESERVATION_RELEASED');
+    assert.equal(response.status, 201);
+    assert.equal(reserveCalls, 0);
+    assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
   });
 });
 
-test('endpoints: post /pagos/stripe/session re-reserva cuando la reserva no existe', async t => {
+test('endpoint: una sesión ya pagada confirma pedido y reserva stock', async t => {
   const setup = paymentsSetup();
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
   const pedido = await seedOrder(setup);
+<<<<<<< HEAD
 
   const missingMovement = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
+=======
+  const sessionId = `cs_test_${pedido.id_pedido}`;
+  await OPEN_PAYMENT(setup, pedido);
+  const payments = {
+    mode: 'fake',
+    async retrieveCheckoutSession() {
+      return {
+        sessionId,
+        status: 'complete',
+        paymentStatus: 'paid',
+        amountTotal: pedido.monto_total
+      };
+    },
+    async createCheckoutSession() {
+      throw new Error('No debe crear otra sesión');
+    }
+  };
+>>>>>>> main
   const app = createApp({
     orders: setup.orders,
     inventory: setup.inventory,
-    inventoryMovement: missingMovement,
+    inventoryMovement: setup.inventoryMovement,
     crm: setup.crm,
     paymentRepository: setup.paymentRepository,
-    payments: createStripeGateway({ PAYMENT_MODE: 'fake' })
+    payments
   });
 
   await withServer(t, app, async base => {
-    const login = await loginAs(base);
-    const response = await postSession(base, login.token, { id_pedido: pedido.id_pedido });
-    assert.equal(response.status, 201);
-    const data = await response.json();
-    assert.equal(data.success, true);
-    assert.equal(data.session.sessionId, `cs_test_${pedido.id_pedido}`);
+    const { token } = await loginAs(base);
+    const response = await postSession(base, token, { id_pedido: pedido.id_pedido });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).pagado, true);
   });
+  assert.equal((await setup.paymentRepository.findBySession(sessionId)).estado, 'pagada');
+  assert.equal(setup.pedidos[0].estado, 'Pagada');
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
 });
 
 test('endpoints: post /pagos/stripe/session con sesión expirada responde 409 ORDER_EXPIRED y libera stock', async t => {
@@ -1100,11 +1127,11 @@ const cancelSession = (base, token, sessionId) => fetch(
   { method: 'POST', headers: { Authorization: `Bearer ${token}` } }
 );
 
-test('cancel: expira, libera la reserva, cierra el pedido y es idempotente', async t => {
+test('cancel: cierra el pago sin reservar ni liberar stock antes de pagar', async t => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
-  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
 
   let releaseCalls = 0;
   const movement = setup.inventoryMovement;
@@ -1120,19 +1147,19 @@ test('cancel: expira, libera la reserva, cierra el pedido y es idempotente', asy
     assert.equal(first.status, 200);
     const body = await first.json();
     assert.equal(body.estado, 'cancelada');
-    assert.equal(body.liberada, true);
-    assert.equal(releaseCalls, 1);
+    assert.equal(body.liberada, false);
+    assert.equal(releaseCalls, 0);
 
     const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
     assert.equal(pago.estado, 'cancelada');
     assert.equal(setup.pedidos[0].estado, 'Cancelado');
 
-    // Segunda llamada: idempotente, no repite la liberación (reserva ANULADO).
+    // Segunda llamada: idempotente, no intenta liberar stock inexistente.
     const second = await cancelSession(base, token, `cs_test_${pedido.id_pedido}`);
     assert.equal(second.status, 200);
-    assert.equal(releaseCalls, 1);
+    assert.equal(releaseCalls, 0);
   });
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar + 2);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
 });
 
 test('cancel: pago pagado responde 200 pagado y no libera ni cambia el pedido', async t => {
@@ -1225,6 +1252,7 @@ test('cancel: reserva ya despachada responde 409 sin cambios', async t => {
 
 test('cancel: si expire falla y la sesión está pagada, concilia como pagado', async t => {
   const setup = paymentsSetup();
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
   const pedido = await seedOrder(setup);
   const sessionId = `cs_test_${pedido.id_pedido}`;
   await OPEN_PAYMENT(setup, pedido);
@@ -1253,6 +1281,7 @@ test('cancel: si expire falla y la sesión está pagada, concilia como pagado', 
     const pago = await setup.paymentRepository.findBySession(sessionId);
     assert.equal(pago.estado, 'pagada');
   });
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
 });
 
 test('cancel: si la liberación falla responde 500 y el pago queda cancelada', async t => {
@@ -1314,6 +1343,7 @@ const OPEN_PAYMENT = async (setup, pedido) => setup.paymentRepository.createAtte
 
 test('webhook: completed pagado marca Pagada una sola vez y no duplica el CRM', async t => {
   const setup = paymentsSetup();
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
 
@@ -1325,10 +1355,12 @@ test('webhook: completed pagado marca Pagada una sola vez y no duplica el CRM', 
     assert.equal(pago.estado, 'pagada');
     assert.ok(pago.pagado_en);
     assert.equal(setup.crm.calls, 1);
+    assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
 
     const replay = await sendWebhook(base, stripeEvent('checkout.session.completed'));
     assert.equal(replay.status, 200);
     assert.equal(setup.crm.calls, 1, 'el replay no debe repetir la sincronización CRM');
+    assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
   });
 });
 
@@ -1497,7 +1529,7 @@ test('webhook: CRM caído deja el pago Pagada, el outbox pending y no falla', as
   assert.equal((await setup.orders.get(1, pedido.id_pedido)).event.status, 'pending');
 });
 
-test('webhook: completed pagado no descuenta stock ni llama a Inventario', async () => {
+test('webhook: reserva stock solo después de confirmar el pago y los replays son idempotentes', async () => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
@@ -1515,21 +1547,56 @@ test('webhook: completed pagado no descuenta stock ni llama a Inventario', async
   const event = stripeEvent('checkout.session.completed');
   const first = await service.handleEvent(event);
   assert.equal(first.transitioned, true);
-  assert.equal(first.inventorySync, null);
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
+  assert.equal(first.inventorySync.status, 'reserved');
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
 
-  // Replay del webhook: tampoco toca Inventario.
+  // Replay del webhook: la reserva no se duplica.
   const replay = await service.handleEvent(event);
   assert.equal(replay.transitioned, false);
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
+  assert.equal(replay.inventorySync.status, 'reserved');
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial - 2);
 });
 
-test('webhook: expired libera la reserva y devuelve el stock', async () => {
+test('webhook: un fallo de reserva puede reintentarse en el replay tras confirmar el pago', async () => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
-  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
-  const stockAntes = stockTrasReservar + 2;
+  let reserveCalls = 0;
+  const movement = {
+    mode: 'mock',
+    async reserve() {
+      reserveCalls += 1;
+      if (reserveCalls === 1) {
+        throw new Error('Inventario temporalmente caído');
+      }
+      return { status: 'reserved' };
+    }
+  };
+  const service = createStripeWebhookService({
+    paymentRepository: setup.paymentRepository,
+    orders: setup.orders,
+    crm: setup.crm,
+    inventoryMovement: movement
+  });
+  const event = stripeEvent('checkout.session.completed');
+
+  await assert.rejects(
+    () => service.handleEvent(event),
+    { status: 500, code: 'INVENTORY_RESERVATION_FAILED' }
+  );
+  assert.equal((await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`)).estado, 'pagada');
+
+  const replay = await service.handleEvent(event);
+  assert.equal(replay.transitioned, false);
+  assert.equal(replay.inventorySync.status, 'reserved');
+  assert.equal(reserveCalls, 2);
+});
+
+test('webhook: expired sin pago no reserva stock', async () => {
+  const setup = paymentsSetup();
+  const pedido = await seedOrder(setup);
+  await OPEN_PAYMENT(setup, pedido);
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
 
   const service = createStripeWebhookService({
     paymentRepository: setup.paymentRepository,
@@ -1543,15 +1610,14 @@ test('webhook: expired libera la reserva y devuelve el stock', async () => {
   const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
   assert.equal(pago.estado, 'expirada');
   assert.equal(setup.pedidos[0].estado, 'Cancelado');
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
 });
 
-test('webhook: async_payment_failed libera la reserva y devuelve el stock', async () => {
+test('webhook: async_payment_failed sin pago no reserva stock', async () => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
-  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
-  const stockAntes = stockTrasReservar + 2;
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
 
   const service = createStripeWebhookService({
     paymentRepository: setup.paymentRepository,
@@ -1564,14 +1630,14 @@ test('webhook: async_payment_failed libera la reserva y devuelve el stock', asyn
   assert.equal(failed.received, true);
   const pago = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
   assert.equal(pago.estado, 'fallida');
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
 });
 
 test('webhook: expired con pago ya pagada no libera la reserva', async () => {
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
-  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+  const stockAntes = (await setup.inventory.get('lego-city-station')).stock;
 
   const paidService = createStripeWebhookService({
     paymentRepository: setup.paymentRepository,
@@ -1594,8 +1660,8 @@ test('webhook: expired con pago ya pagada no libera la reserva', async () => {
   assert.equal(expired.received, true);
   const after = await setup.paymentRepository.findBySession(`cs_test_${pedido.id_pedido}`);
   assert.equal(after.estado, 'pagada');
-  // La venta ya se cobró: no se libera la reserva, el stock sigue retenido.
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar);
+  // La venta ya se cobró: la reserva queda retenida tras el evento expirado.
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockAntes - 2);
 });
 
 test('webhook: expired tras una cancelación no duplica la liberación', async () => {
@@ -1681,7 +1747,7 @@ test('webhook: release falla responde 500 y el reintento con el servicio sano li
   const setup = paymentsSetup();
   const pedido = await seedOrder(setup);
   await OPEN_PAYMENT(setup, pedido);
-  const stockTrasReservar = (await setup.inventory.get('lego-city-station')).stock;
+  const stockInicial = (await setup.inventory.get('lego-city-station')).stock;
 
   const failingMovement = createInventoryMovementService({ INVENTORY_MODE: 'mock' });
   failingMovement.release = async () => { throw new Error('Inventario caído'); };
@@ -1702,7 +1768,7 @@ test('webhook: release falla responde 500 y el reintento con el servicio sano li
     assert.equal(pago.estado, 'expirada');
   });
 
-  // Segundo intento con el movimiento sano: la liberación procede y el stock vuelve.
+  // Segundo intento con el movimiento sano: la limpieza termina sin tocar stock.
   const app2 = createApp({
     orders: setup.orders,
     inventory: setup.inventory,
@@ -1715,7 +1781,7 @@ test('webhook: release falla responde 500 y el reintento con el servicio sano li
     const retried = await sendWebhook(base, stripeEvent('checkout.session.expired'));
     assert.equal(retried.status, 200);
   });
-  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockTrasReservar + 2);
+  assert.equal((await setup.inventory.get('lego-city-station')).stock, stockInicial);
 });
 
 test('inventoryMovement: valida configuración, contrato HTTP POST /movimientos/reserva y conflicto 409', async () => {

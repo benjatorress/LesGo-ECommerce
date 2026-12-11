@@ -67,6 +67,50 @@ export const login = async (req, res) => {
   });
 };
 
+export const loginWithRrhhSession = async (req, res) => {
+  const accessToken = typeof req.body?.accessToken === 'string'
+    ? req.body.accessToken.trim()
+    : '';
+
+  if (!accessToken) {
+    return res.status(400).json({
+      success: false,
+      message: 'Falta el token de sesión de RRHH.',
+      reason: 'missing_fields'
+    });
+  }
+
+  const rrhhAuth = req.app.locals.rrhhAuth;
+  if (!rrhhAuth || rrhhAuth.mode === 'disabled') {
+    return res.status(503).json({
+      success: false,
+      message: 'La integración con RRHH no está configurada.',
+      reason: 'auth_unavailable'
+    });
+  }
+
+  const user = await rrhhAuth.validateSession(accessToken);
+  const nombre = user.username.includes('@') ? user.username.split('@')[0] : user.username;
+
+  return res.status(200).json({
+    success: true,
+    message: 'Sesión iniciada con RRHH.',
+    token: accessToken,
+    usuario: {
+      tipo: 'empleado',
+      id_empleado: user.employeeId,
+      nombre,
+      nombre_completo: nombre,
+      rut: '',
+      email: user.username.includes('@') ? user.username : '',
+      estado: 'activo',
+      role: user.role,
+      roles: user.roles,
+      acceso_modulo_ventas: true
+    }
+  });
+};
+
 /**
  * POST /api/auth/login-cliente  { identificador, password }
  *

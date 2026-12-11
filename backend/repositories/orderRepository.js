@@ -3,6 +3,7 @@ import { AppError } from '../lib/errors.js';
 
 export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALLE_PEDIDO } = {}) {
   const outbox = new Map();
+  const closedOrderStates = new Set(['pagada', 'enviada', 'entregada']);
   return {
     mode: 'mock',
     async findByKey(customerId, key) {
@@ -59,6 +60,17 @@ export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALL
         event
       };
     },
+    async getSalesMetrics() {
+      const today = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'America/Santiago'
+      }).format(new Date());
+      const closedOrders = pedidos.filter(order => closedOrderStates.has(String(order.estado).toLowerCase()));
+      const salesToday = closedOrders
+        .filter(order => String(order.fecha_pedido).slice(0, 10) === today)
+        .reduce((total, order) => total + Number(order.monto_total || 0), 0);
+
+      return { salesToday, closedOrders: closedOrders.length };
+    },
     async markPaid(orderId) {
       const pedido = pedidos.find(p => p.id_pedido === orderId);
       if (!pedido) {
@@ -72,6 +84,35 @@ export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALL
       }
       pedido.estado = 'Pagada';
       return true;
+    },
+    /**
+     * Confirma un pago por transferencia: es el único disparador que transiciona
+     * `Pendiente` -> `Pagada` fuera de Stripe. Devuelve un resultado discriminado
+     * para que el controlador traduzca cada caso a un status HTTP.
+     */
+    async confirmTransfer(orderId, { fecha } = {}) {
+      const pedido = pedidos.find(p => p.id_pedido === Number(orderId));
+      if (!pedido) {
+        return { resultado: 'not_found' };
+      }
+      if (String(pedido.metodo_pago ?? '').trim().toLowerCase() !== 'transferencia') {
+        return { resultado: 'metodo_no_soportado', pedido: { ...pedido } };
+      }
+      const estado = String(pedido.estado ?? '').trim().toLowerCase();
+      if (estado === 'pagada') {
+        return {
+          resultado: 'ya_confirmado',
+          pedido: { ...pedido },
+          pagadoEn: pedido.pagado_en ?? null
+        };
+      }
+      if (estado !== 'pendiente') {
+        return { resultado: 'estado_no_pagable', pedido: { ...pedido } };
+      }
+      const pagadoEn = fecha ?? new Date().toISOString();
+      pedido.estado = 'Pagada';
+      pedido.pagado_en = pagadoEn;
+      return { resultado: 'confirmado', pedido: { ...pedido }, pagadoEn };
     },
     async markCrm(orderId, status) {
       const result = [...outbox.values()].find(e => e.pedido.id_pedido === orderId);
@@ -139,7 +180,7 @@ export function createOrderRepository(env = process.env) {
     return repository;
   }
   const adapter = { mode: 'postgres' };
-  for (const name of ['findByKey', 'create', 'list', 'get', 'markCrm', 'discard', 'markCancelled']) {
+  for (const name of ['findByKey', 'create', 'list', 'get', 'getSalesMetrics', 'markCrm', 'discard', 'markCancelled', 'confirmTransfer']) {
     adapter[name] = async (...args) => {
       try {
         const postgresRepository = await load();

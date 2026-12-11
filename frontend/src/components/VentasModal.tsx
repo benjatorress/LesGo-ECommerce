@@ -1,13 +1,82 @@
 import React from 'react';
 import { X, Briefcase, TrendingUp, Users, ShoppingBag, CheckCircle, ShieldCheck } from 'lucide-react';
-import type { Usuario } from '../services/api';
+import { getSalesMetrics, type SalesMetrics, type Usuario } from '../services/api';
 
 interface VentasModalProps {
   usuario: Usuario;
+  token: string;
   onClose: () => void;
 }
 
-export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) => {
+const clpFormat = new Intl.NumberFormat('es-CL', {
+  style: 'currency',
+  currency: 'CLP',
+  maximumFractionDigits: 0
+});
+
+export const VentasModal: React.FC<VentasModalProps> = ({ usuario, token, onClose }) => {
+  const [metricsResult, setMetricsResult] = React.useState<{
+    token: string;
+    metrics: SalesMetrics | null;
+    error: string;
+  } | null>(null);
+  const metricsLoading = metricsResult?.token !== token;
+  const metrics = metricsLoading ? null : metricsResult.metrics;
+  const metricsError = metricsLoading ? '' : metricsResult.error;
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
+    getSalesMetrics(token, controller.signal)
+      .then((loadedMetrics) => {
+        if (active) {
+          setMetricsResult({ token, metrics: loadedMetrics, error: '' });
+        }
+      })
+      .catch((error: unknown) => {
+        if (active && !controller.signal.aborted) {
+          setMetricsResult({
+            token,
+            metrics: null,
+            error: error instanceof Error ? error.message : 'No se pudieron cargar las métricas.'
+          });
+        }
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [token]);
+
+  const metricValues = [
+    {
+      icon: <TrendingUp size={20} />,
+      color: '#E52521',
+      value: metricsLoading ? '…' : metrics?.salesToday !== null && metrics?.salesToday !== undefined
+        ? clpFormat.format(metrics.salesToday)
+        : '—',
+      label: 'Ventas del Día'
+    },
+    {
+      icon: <ShoppingBag size={20} />,
+      color: '#0284C7',
+      value: metricsLoading ? '…' : metrics?.closedOrders !== null && metrics?.closedOrders !== undefined
+        ? metrics.closedOrders.toLocaleString('es-CL')
+        : '—',
+      label: 'Pedidos Cerrados'
+    },
+    {
+      icon: <Users size={20} />,
+      color: '#16A34A',
+      value: metricsLoading ? '…' : metrics?.clientsAttended !== null && metrics?.clientsAttended !== undefined
+        ? metrics.clientsAttended.toLocaleString('es-CL')
+        : '—',
+      label: 'Clientes Atendidos'
+    }
+  ];
+
   return (
     <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true">
       <div
@@ -112,58 +181,32 @@ export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) =>
           </div>
         </div>
 
-        {/* Resumen de Métricas del Módulo de Ventas */}
+        {/* Métricas actuales de e-Commerce y CRM */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px' }}>
-          <div
-            style={{
-              background: '#FFFFFF',
-              border: '1.5px solid #E2E8F0',
-              borderRadius: '14px',
-              padding: '12px',
-              textAlign: 'center'
-            }}
-          >
-            <div style={{ color: '#E52521', display: 'flex', justifyContent: 'center', marginBottom: '4px' }}>
-              <TrendingUp size={20} />
+          {metricValues.map((metric) => (
+            <div
+              key={metric.label}
+              style={{
+                background: '#FFFFFF',
+                border: '1.5px solid #E2E8F0',
+                borderRadius: '14px',
+                padding: '12px',
+                textAlign: 'center'
+              }}
+            >
+              <div style={{ color: metric.color, display: 'flex', justifyContent: 'center', marginBottom: '4px' }}>
+                {metric.icon}
+              </div>
+              <div style={{ fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>{metric.value}</div>
+              <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>{metric.label}</div>
             </div>
-            <div style={{ fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>$1.849.990</div>
-            <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Ventas del Día</div>
-          </div>
-
-          <div
-            style={{
-              background: '#FFFFFF',
-              border: '1.5px solid #E2E8F0',
-              borderRadius: '14px',
-              padding: '12px',
-              textAlign: 'center'
-            }}
-          >
-            <div style={{ color: '#0284C7', display: 'flex', justifyContent: 'center', marginBottom: '4px' }}>
-              <ShoppingBag size={20} />
-            </div>
-            <div style={{ fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>23</div>
-            <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Pedidos Cerrados</div>
-          </div>
-
-          <div
-            style={{
-              background: '#FFFFFF',
-              border: '1.5px solid #E2E8F0',
-              borderRadius: '14px',
-              padding: '12px',
-              textAlign: 'center'
-            }}
-          >
-            <div style={{ color: '#16A34A', display: 'flex', justifyContent: 'center', marginBottom: '4px' }}>
-              <Users size={20} />
-            </div>
-            <div style={{ fontSize: '18px', fontWeight: 900, color: '#0F172A' }}>48</div>
-            <div style={{ fontSize: '11px', color: '#64748B', fontWeight: 700 }}>Clientes Asignados</div>
-          </div>
+          ))}
         </div>
 
-        {/* Mensaje de confirmación del requerimiento */}
+        {metricsError && <div className="alert alert-error" role="alert">{metricsError}</div>}
+        {metrics?.errors.ecommerce && <div className="alert alert-error" role="alert">e-Commerce: {metrics.errors.ecommerce}</div>}
+        {metrics?.errors.crm && <div className="alert alert-error" role="alert">CRM: {metrics.errors.crm}</div>}
+
         <div
           style={{
             backgroundColor: '#EFF6FF',
@@ -175,7 +218,8 @@ export const VentasModal: React.FC<VentasModalProps> = ({ usuario, onClose }) =>
             lineHeight: '1.4'
           }}
         >
-          <strong>Acceso validado por RRHH:</strong> Solo las cuentas activas autorizadas para Ventas pueden ver este panel. Las métricas mostradas son datos de demostración.
+          <strong>Fuentes:</strong> ventas y pedidos salen de e-Commerce; clientes atendidos se cuentan a partir de clientes únicos con interacciones registradas en CRM para este empleado.
+          {metrics?.generatedAt && <> Actualizado: {new Date(metrics.generatedAt).toLocaleString('es-CL')}.</>}
         </div>
 
         <button

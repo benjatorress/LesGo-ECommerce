@@ -233,6 +233,17 @@ export interface AuthResponse {
   statusHttp?: number;
 }
 
+export interface SalesMetrics {
+  salesToday: number | null;
+  closedOrders: number | null;
+  clientsAttended: number | null;
+  errors: {
+    ecommerce: string | null;
+    crm: string | null;
+  };
+  generatedAt: string;
+}
+
 const STORAGE_KEY_TOKEN = 'lesgo_auth_token';
 const STORAGE_KEY_USER = 'lesgo_auth_user';
 
@@ -415,4 +426,72 @@ export async function loginEmpleadoApi(credentials: LoginCredentials): Promise<A
       reason: 'network_error'
     };
   }
+}
+
+export async function loginWithRrhhSessionApi(accessToken: string): Promise<AuthResponse> {
+  try {
+    const response = await fetch(`${API_BASE_URL}/auth/rrhh-session`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ accessToken })
+    });
+    const data = await response.json();
+
+    if (!response.ok || !data.success || !data.token || !data.usuario) {
+      return {
+        success: false,
+        message: data.message || 'No se pudo validar la sesión de RRHH.',
+        reason: response.status === 401 ? 'invalid_credentials'
+          : response.status === 403 ? 'access_denied'
+            : 'unknown_error',
+        statusHttp: response.status
+      };
+    }
+
+    saveSession(data.token, data.usuario);
+    return {
+      success: true,
+      message: data.message || 'Sesión iniciada con RRHH.',
+      token: data.token,
+      usuario: data.usuario,
+      statusHttp: response.status
+    };
+  } catch {
+    return {
+      success: false,
+      message: 'No se pudo conectar con el servidor de autenticación.',
+      reason: 'network_error'
+    };
+  }
+}
+
+export async function getSalesMetrics(token: string, signal?: AbortSignal): Promise<SalesMetrics> {
+  const response = await fetch(`${API_BASE_URL}/ventas/metricas`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal
+  });
+  const data = await response.json().catch(() => null);
+
+  if (!response.ok) {
+    throw new Error(data?.message || 'No se pudieron cargar las métricas de ventas.');
+  }
+  if (
+    data?.success !== true
+    || !(data.salesToday === null || Number.isFinite(data.salesToday))
+    || !(data.closedOrders === null || Number.isInteger(data.closedOrders))
+    || !(data.clientsAttended === null || Number.isInteger(data.clientsAttended))
+    || typeof data.errors?.ecommerce !== 'string' && data.errors?.ecommerce !== null
+    || typeof data.errors?.crm !== 'string' && data.errors?.crm !== null
+    || typeof data.generatedAt !== 'string'
+  ) {
+    throw new Error('El servidor devolvió métricas de ventas inválidas.');
+  }
+
+  return {
+    salesToday: data.salesToday,
+    closedOrders: data.closedOrders,
+    clientsAttended: data.clientsAttended,
+    errors: data.errors,
+    generatedAt: data.generatedAt
+  };
 }

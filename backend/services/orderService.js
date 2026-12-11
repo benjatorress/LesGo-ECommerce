@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { AppError } from '../lib/errors.js';
+import { emitirCobroConfirmadoTransferencia } from './finanzasCobros.js';
 import { enriquecerStock, stockUnavailable } from '../lib/stockErrors.js';
 import {
   isValidRut,
@@ -155,7 +156,7 @@ async function resolveLines(items, inventory, persistenceMode) {
 }
 
 export async function createOrder({
-  body, customer, key, inventory, inventoryMovement, orders, crm, deferCrm = false
+  body, customer, key, inventory, inventoryMovement, orders, crm, finanzas, deferCrm = false
 }) {
   const { order, items, rutContacto } = validateRequest(body, customer, key);
   const fingerprint = createHash('sha256')
@@ -187,32 +188,40 @@ export async function createOrder({
     result = await orders.create(order, lines, { key, fingerprint, payload });
   }
 
-  const nombres = new Map(
-    (result.event?.payload?.productos ?? snapshots ?? [])
-      .map((p) => [String(p.id_producto), p.nombre])
-  );
-
-  try {
-    await inventoryMovement.reserve({
-      idPedido: result.pedido.id_pedido,
-      lineas: result.detalle.map((l) => ({ id_producto: l.id_producto, cantidad: l.cantidad }))
-    });
-  } catch (error) {
-    // Solo se descarta una creación nueva. En un replay el pedido puede tener
-    // pagos o historia que no deben borrarse.
-    const descartable = ['STOCK_UNAVAILABLE', 'PRODUCT_NOT_FOUND'].includes(error.code);
-    if (descartable && !result.replay) {
-      await orders.discard(result.pedido.id_pedido);
-    }
-    if (error.code === 'STOCK_UNAVAILABLE') {
-      throw await enriquecerStock(error, result.detalle, nombres, inventory);
-    }
-    // 503 (Inventario caído) y 409 de pedido liberado: el pedido se conserva.
-    throw error;
-  }
-
   if (result.event.fingerprint !== fingerprint) {
     throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'La clave ya corresponde a otra solicitud.');
+  }
+
+  // Transferencia: por simpleza, el pedido se marca `Pagada` directamente en el
+  // alta (sin esperar la confirmación externa). Se confirma sólo en creación
+  // nueva: en un replay el estado ya está persistido. Un fallo de esta
+  // confirmación no debe romper la compra; el endpoint manual queda como red de
+  // seguridad.
+  if (!result.replay &&
+      String(result.pedido?.metodo_pago ?? '').trim().toLowerCase() === 'transferencia') {
+    try {
+      const confirmacion = await orders.confirmTransfer(result.pedido.id_pedido, {
+        fecha: new Date().toISOString()
+      });
+      if (confirmacion?.resultado === 'confirmado' || confirmacion?.resultado === 'ya_confirmado') {
+        const pagadoEn = confirmacion.pagadoEn ?? new Date().toISOString();
+        result = {
+          ...result,
+          pedido: { ...result.pedido, estado: 'Pagada', pagado_en: pagadoEn }
+        };
+        await emitirCobroConfirmadoTransferencia({
+          finanzas,
+          idVenta: result.pedido.id_pedido,
+          pedido: result.pedido,
+          pagadoEn,
+          referencia: `transfer-${result.pedido.id_pedido}`
+        });
+      }
+    } catch (error) {
+      console.error(
+        `[pedidos] No se pudo confirmar automáticamente el pedido ${result.pedido.id_pedido}: ${error.message}`
+      );
+    }
   }
 
   let crmStatus = result.event.status;

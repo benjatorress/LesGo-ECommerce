@@ -24,6 +24,61 @@ export function createRrhhAuthAdapter(env = process.env, fetchImpl = fetch) {
 
   return {
     mode: loginUrl ? 'http' : 'disabled',
+    async validateSession(accessToken) {
+      if (!loginUrl || !accessUrl) {
+        throw new AppError(503, 'RRHH_AUTH_NOT_CONFIGURED', 'El inicio de sesión de empleados no está configurado.');
+      }
+      if (typeof accessToken !== 'string' || !accessToken) {
+        throw new AppError(401, 'UNAUTHENTICATED', 'Inicia sesión nuevamente.');
+      }
+
+      const accessResult = await request(accessUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` }
+      });
+
+      if (accessResult?.status === 401) {
+        throw new AppError(401, 'UNAUTHENTICATED', 'Inicia sesión nuevamente.');
+      }
+      if (accessResult?.status === 403) {
+        throw new AppError(403, 'VENTAS_ACCESS_DENIED', 'Tu cuenta RRHH no tiene acceso al módulo de Ventas.');
+      }
+      if (accessResult?.status) {
+        throw new AppError(accessResult.status, 'RRHH_ACCESS_CHECK_FAILED', 'No se pudo validar la sesión de RRHH.');
+      }
+      if (accessResult?.moduleId !== 'ventas' || accessResult.allowed !== true) {
+        throw new AppError(502, 'RRHH_ACCESS_INVALID_RESPONSE', 'RRHH devolvió una respuesta de autorización inválida.');
+      }
+
+      const parts = accessToken.split('.');
+      if (parts.length !== 3) {
+        throw new AppError(401, 'UNAUTHENTICATED', 'El token de RRHH es inválido.');
+      }
+      let payload;
+      try {
+        const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        payload = JSON.parse(Buffer.from(normalized, 'base64').toString('utf8'));
+      } catch {
+        throw new AppError(401, 'UNAUTHENTICATED', 'El token de RRHH es inválido.');
+      }
+      if (
+        payload.source !== 'db'
+        || !Number.isInteger(payload.sub)
+        || payload.sub <= 0
+        || payload.sub !== payload.employeeId
+        || typeof payload.username !== 'string'
+        || typeof payload.role !== 'string'
+        || !Array.isArray(payload.roles)
+      ) {
+        throw new AppError(401, 'UNAUTHENTICATED', 'El token de RRHH es inválido.');
+      }
+
+      return {
+        employeeId: payload.employeeId,
+        username: payload.username,
+        role: payload.role,
+        roles: payload.roles
+      };
+    },
     async login(username, password) {
       if (!loginUrl || !accessUrl) {
         throw new AppError(503, 'RRHH_AUTH_NOT_CONFIGURED', 'El inicio de sesión de empleados no está configurado.');
