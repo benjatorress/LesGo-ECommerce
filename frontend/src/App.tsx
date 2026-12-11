@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { Navbar } from './components/Navbar';
 import { HomeView } from './components/HomeView';
 import { CatalogView } from './components/CatalogView';
@@ -40,6 +40,13 @@ export function App() {
   // Estado de usuario autenticado (cargado de LocalStorage si existe)
   const [currentUser, setCurrentUser] = useState<Usuario | null>(() => getSession().usuario);
 
+  const showNotification = useCallback((msg: string) => {
+    setNotification(msg);
+    setTimeout(() => {
+      setNotification(null);
+    }, 3200);
+  }, []);
+
   useEffect(() => {
     const match = window.location.hash.match(/^#token=(.+)$/);
     if (!match) return;
@@ -57,16 +64,9 @@ export function App() {
         showNotification(result.message);
       }
     });
-  }, []);
+  }, [showNotification]);
 
   const { cartItems, totalItems, addToCart, updateQuantity, removeItem, replaceCart, mergeCart, clearCart } = useCart();
-
-  const showNotification = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => {
-      setNotification(null);
-    }, 3200);
-  };
 
   // Los clientes autenticados ven el carrito guardado en la base de datos
   const customerId = currentUser?.tipo === 'cliente' ? currentUser.id_cliente : undefined;

@@ -15,25 +15,33 @@ const clpFormat = new Intl.NumberFormat('es-CL', {
 });
 
 export const VentasModal: React.FC<VentasModalProps> = ({ usuario, token, onClose }) => {
-  const [metrics, setMetrics] = React.useState<SalesMetrics | null>(null);
-  const [metricsError, setMetricsError] = React.useState('');
-  const [metricsLoading, setMetricsLoading] = React.useState(true);
+  const [metricsResult, setMetricsResult] = React.useState<{
+    token: string;
+    metrics: SalesMetrics | null;
+    error: string;
+  } | null>(null);
+  const metricsLoading = metricsResult?.token !== token;
+  const metrics = metricsLoading ? null : metricsResult.metrics;
+  const metricsError = metricsLoading ? '' : metricsResult.error;
 
   React.useEffect(() => {
     const controller = new AbortController();
     let active = true;
-    setMetricsLoading(true);
-    setMetricsError('');
 
     getSalesMetrics(token, controller.signal)
-      .then(setMetrics)
-      .catch((error: unknown) => {
-        if (active && !controller.signal.aborted) {
-          setMetricsError(error instanceof Error ? error.message : 'No se pudieron cargar las métricas.');
+      .then((loadedMetrics) => {
+        if (active) {
+          setMetricsResult({ token, metrics: loadedMetrics, error: '' });
         }
       })
-      .finally(() => {
-        if (active) setMetricsLoading(false);
+      .catch((error: unknown) => {
+        if (active && !controller.signal.aborted) {
+          setMetricsResult({
+            token,
+            metrics: null,
+            error: error instanceof Error ? error.message : 'No se pudieron cargar las métricas.'
+          });
+        }
       });
 
     return () => {
