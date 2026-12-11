@@ -47,6 +47,26 @@ origen solo para autenticación; ambos endpoints deben pertenecer a la misma
 instancia de RRHH. `RRHH_TIMEOUT_MS` y `RRHH_AUTH_TIMEOUT_MS` controlan sus
 tiempos máximos de espera.
 
+### Métricas del panel de Ventas
+
+`GET /api/ventas/metricas` exige `Authorization: Bearer <JWT de RRHH>`. El
+backend vuelve a validar con RRHH que la sesión esté vigente y tenga acceso a
+Ventas antes de entregar resultados.
+
+- `salesToday`: suma pedidos pagados, enviados o entregados cuya fecha de pedido
+  corresponde al día actual en `America/Santiago`.
+- `closedOrders`: total de pedidos pagados, enviados o entregados.
+- `clientsAttended`: clientes únicos con interacciones CRM asociadas al empleado
+  autenticado, consultados desde `GET /api/interacciones?idEmpleado=<id>`.
+
+CRM no expone una relación formal de clientes asignados a un empleado; por eso
+el panel presenta clientes atendidos, no clientes asignados. El adaptador usa
+`CRM_API_URL` y `CRM_TIMEOUT_MS`.
+
+Si una fuente no responde, sus métricas se devuelven como `null` junto con el
+error específico en `errors.ecommerce` o `errors.crm`; las métricas de la otra
+fuente siguen disponibles.
+
 ---
 
 ## Configuración de Stripe
