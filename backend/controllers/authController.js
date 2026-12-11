@@ -1,137 +1,69 @@
 import { randomUUID } from 'node:crypto';
-import { EMPLEADOS, CLIENTES } from '../data/usuariosData.js';
+import { CLIENTES } from '../data/usuariosData.js';
 import { issueSession } from '../services/sessionService.js';
 
-/**
- * Controlador de Inicio de Sesión
- * Valida credenciales contra tablas 'empleados' y 'clientes'
- * Retorna códigos HTTP:
- * - 400: Campos faltantes (correo o contraseña)
- * - 401: Credenciales incorrectas o usuario inactivo
- * - 200: Autenticación exitosa con Token y datos de usuario
- */
-export const login = (req, res) => {
-  if (process.env.NODE_ENV === 'production') {
-    return res.status(503).json({
-      success: false,
-      message: 'Autenticación mock deshabilitada en producción.'
-    });
-  }
-  const { email, password } = req.body || {};
+export const login = async (req, res) => {
+  const username = req.body?.username ?? req.body?.email;
+  const password = req.body?.password;
 
-  // Control 1: Validación de campos obligatorios
-  if (!email || !password || typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password.trim()) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
     return res.status(400).json({
       success: false,
-      message: 'Debe ingresar su correo electrónico y contraseña.',
+      message: 'Ingresa tu usuario RRHH y contraseña.',
       reason: 'missing_fields'
     });
   }
 
-  const cleanEmail = email.trim().toLowerCase();
-  const cleanPassword = password.trim();
-
-  // Búsqueda en empleados (prioridad para personal ERP)
-  const empleado = EMPLEADOS.find(
-    (emp) => emp.email.toLowerCase() === cleanEmail
-  );
-
-  if (empleado) {
-    // Control 2: Validación de contraseña
-    if (empleado.password !== cleanPassword) {
-      return res.status(401).json({
-        success: false,
-        message: 'Correo o contraseña incorrectos.',
-        reason: 'invalid_credentials'
-      });
-    }
-
-    // Control 3: Validación de estado del usuario
-    if (empleado.estado !== 'activo') {
-      return res.status(401).json({
-        success: false,
-        message: 'Tu cuenta de empleado se encuentra inactiva. Contacta al administrador del ERP o RRHH.',
-        reason: 'user_inactive'
-      });
-    }
-
-    // Generar token de sesión simulado
-    const token = issueSession(empleado);
-
-    // Respuesta exitosa (Empleado con acceso al Módulo de Ventas)
-    return res.status(200).json({
-      success: true,
-      message: 'Inicio de sesión exitoso como Empleado.',
-      token,
-      usuario: {
-        tipo: 'empleado',
-        id_empleado: empleado.id_empleado,
-        id_cargo: empleado.id_cargo,
-        id_departamento: empleado.id_departamento,
-        nombre: empleado.nombre,
-        apellido: empleado.apellido,
-        nombre_completo: `${empleado.nombre} ${empleado.apellido}`,
-        rut: empleado.rut,
-        email: empleado.email,
-        telefono: empleado.telefono,
-        direccion: empleado.direccion,
-        fecha_ingreso: empleado.fecha_ingreso,
-        estado: empleado.estado,
-        acceso_modulo_ventas: true
+  if (process.env.NODE_ENV !== 'production') {
+    const cliente = CLIENTES.find(item => item.email.toLowerCase() === username.trim().toLowerCase());
+    if (cliente) {
+      if (cliente.password !== password || cliente.estado !== 'activo') {
+        return res.status(401).json({
+          success: false,
+          message: 'Correo o contraseña incorrectos.',
+          reason: 'invalid_credentials'
+        });
       }
-    });
+
+      return res.status(200).json({
+        success: true,
+        message: 'Inicio de sesión de demostración como cliente.',
+        token: issueSession(cliente),
+        usuario: {
+          tipo: 'cliente',
+          id_cliente: cliente.id_cliente,
+          nombre: cliente.nombre,
+          nombre_completo: cliente.nombre,
+          rut: cliente.rut,
+          email: cliente.email,
+          direccion: cliente.direccion,
+          estado: cliente.estado,
+          acceso_modulo_ventas: false
+        }
+      });
+    }
   }
 
-  // Búsqueda en clientes (E-Commerce)
-  const cliente = CLIENTES.find(
-    (cli) => cli.email.toLowerCase() === cleanEmail
-  );
+  const { accessToken, user } = await req.app.locals.rrhhAuth.login(username.trim(), password);
+  const email = user.username.includes('@') ? user.username : '';
+  const nombre = email ? email.split('@')[0] : user.username;
 
-  if (cliente) {
-    // Control 2: Validación de contraseña
-    if (cliente.password !== cleanPassword) {
-      return res.status(401).json({
-        success: false,
-        message: 'Correo o contraseña incorrectos.',
-        reason: 'invalid_credentials'
-      });
+  return res.status(200).json({
+    success: true,
+    message: 'Inicio de sesión exitoso con RRHH.',
+    token: accessToken,
+    usuario: {
+      tipo: 'empleado',
+      id_empleado: user.employeeId,
+      nombre,
+      nombre_completo: nombre,
+      rut: '',
+      email,
+      estado: 'activo',
+      role: user.role,
+      roles: user.roles,
+      acceso_modulo_ventas: true
     }
-
-    // Control 3: Validación de estado del cliente
-    if (cliente.estado !== 'activo') {
-      return res.status(401).json({
-        success: false,
-        message: 'Tu cuenta de cliente se encuentra suspendida o inactiva.',
-        reason: 'user_inactive'
-      });
-    }
-
-    const token = issueSession(cliente);
-
-    // Respuesta exitosa (Cliente sin acceso al Módulo de Ventas del ERP)
-    return res.status(200).json({
-      success: true,
-      message: 'Inicio de sesión exitoso como Cliente.',
-      token,
-      usuario: {
-        tipo: 'cliente',
-        id_cliente: cliente.id_cliente,
-        nombre: cliente.nombre,
-        nombre_completo: cliente.nombre,
-        rut: cliente.rut,
-        email: cliente.email,
-        direccion: cliente.direccion,
-        estado: cliente.estado,
-        acceso_modulo_ventas: false
-      }
-    });
-  }
-
-  // Si no se encuentra en empleados ni en clientes
-  return res.status(401).json({
-    success: false,
-    message: 'Correo o contraseña incorrectos.',
-    reason: 'invalid_credentials'
   });
 };
 

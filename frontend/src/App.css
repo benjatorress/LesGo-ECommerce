@@ -1427,6 +1427,40 @@
   color: var(--lego-red);
 }
 
+.auth-mode-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid var(--border-light);
+  border-radius: 14px;
+  background-color: var(--surface-subtle);
+}
+
+.auth-mode-button {
+  padding: 10px 12px;
+  border-radius: 10px;
+  color: var(--text-muted);
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.auth-mode-button.active {
+  background-color: #FFFFFF;
+  color: var(--text-main);
+  box-shadow: var(--shadow-sm);
+}
+
+.auth-mode-button:focus-visible {
+  outline: 2px solid var(--lego-blue);
+  outline-offset: 2px;
+}
+
+.auth-mode-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
 .modal-form {
   display: flex;
   flex-direction: column;
@@ -2458,7 +2492,8 @@
 
 .home-application-section {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  justify-content: space-between;
   gap: 18px;
   padding: 24px 28px;
   background: #FFFFFF;
@@ -2481,6 +2516,43 @@
 
 .application-intro .section-subtitle {
   margin-top: 0;
+}
+
+.application-open-btn {
+  align-self: flex-start;
+  justify-content: center;
+}
+
+.application-modal-card {
+  max-width: 680px;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
+
+.application-modal-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-right: 28px;
+}
+
+.application-modal-heading > span {
+  color: #E52521;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+
+.application-modal-heading .modal-title,
+.application-modal-heading p {
+  margin: 0;
+}
+
+.application-modal-heading p {
+  color: #64748B;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .application-form {
@@ -2589,11 +2661,16 @@
     padding: 18px;
   }
 
+  .application-open-btn,
+  .application-submit-btn {
+    align-self: stretch;
+  }
+
   .application-fields-grid {
     grid-template-columns: 1fr;
   }
 
-  .application-submit-btn {
-    align-self: stretch;
+  .application-modal-card {
+    padding: 26px 20px;
   }
 }

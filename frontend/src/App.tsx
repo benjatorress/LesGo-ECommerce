@@ -11,6 +11,7 @@ import { CheckoutSuccessView } from './components/CheckoutSuccessView';
 import { useNavigation } from './services/navigation';
 import { AuthModal } from './components/AuthModal';
 import { InfoModal } from './components/InfoModal';
+import { PostulacionModal } from './components/PostulacionModal';
 import { VentasModal } from './components/VentasModal';
 import type { Product } from './data/products';
 import { getSession, clearSession, getCarritoApi, addCarritoItemApi, type Usuario } from './services/api';
@@ -27,6 +28,7 @@ export function App() {
   const [selectedCatalogCategory, setSelectedCatalogCategory] = useState<string>('all');
   const [authModal, setAuthModal] = useState<'login' | null>(null);
   const [infoModal, setInfoModal] = useState<'nosotros' | 'contacto' | null>(null);
+  const [applicationModalOpen, setApplicationModalOpen] = useState(false);
   const [ventasModalOpen, setVentasModalOpen] = useState(false);
   const [notification, setNotification] = useState<string | null>(null);
   const [pendingCartAction, setPendingCartAction] = useState<{
@@ -86,7 +88,7 @@ export function App() {
   const handleLoginSuccess = (usuario: Usuario, token?: string) => {
     setCurrentUser(usuario);
     if (usuario.tipo === 'empleado') {
-      showNotification(`¡Bienvenido(a) ${usuario.nombre}! Acceso habilitado al Módulo de Ventas ERP.`);
+      showNotification(`¡Bienvenido(a) ${usuario.nombre}! Acceso habilitado a las métricas de Ventas.`);
       setPendingCartAction(null);
       return;
     }
@@ -255,6 +257,7 @@ export function App() {
           <HomeView
             onNavigateToCatalog={handleNavigateToCatalog}
             onAddToCart={handleAddToCartWithNotification}
+            onOpenApplicationModal={() => setApplicationModalOpen(true)}
             onSelectProduct={(product) => setCurrentView(currentView, product.id)}
           />
         )}
@@ -352,6 +355,10 @@ export function App() {
           type={infoModal}
           onClose={() => setInfoModal(null)}
         />
+      )}
+
+      {applicationModalOpen && (
+        <PostulacionModal onClose={() => setApplicationModalOpen(false)} />
       )}
     </div>
   );

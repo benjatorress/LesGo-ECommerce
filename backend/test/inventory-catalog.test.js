@@ -90,6 +90,8 @@ test('catalog-http: une Inventario con el precio y oculta los productos sin prec
   assert.equal(list.length, 1);
   assert.equal(list[0].id, '10');
   assert.equal(list[0].price, 19990);
+  assert.match(priceSql, /FROM ecommerce_ventas\.ecom_catalogo/);
+  assert.doesNotMatch(priceSql, /inventario\./);
   assert.match(priceSql, /precio_venta > 0/);
   assert.match(priceSql, /activo/);
 });
@@ -155,6 +157,10 @@ test('catalog-http: contrato inválido responde 502', async () => {
 });
 
 test('catalog-http exige DB_ACCESS_ENABLED, ruta de detalle con {id}, presupuesto y URL válido', () => {
+  assert.throws(
+    () => createInventoryService({ INVENTORY_MODE: 'postgres' }),
+    /INVENTORY_MODE inválido/
+  );
   assert.throws(
     () => createInventoryService({ ...env, DB_ACCESS_ENABLED: 'false' }, fetch, pricePool()),
     /DB_ACCESS_ENABLED/

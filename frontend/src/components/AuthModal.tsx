@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, AlertCircle, Loader2 } from 'lucide-react';
-import { loginApi, type Usuario } from '../services/api';
+import { loginApi, loginEmpleadoApi, type Usuario } from '../services/api';
 
 interface AuthModalProps {
   onClose: () => void;
@@ -9,6 +9,7 @@ interface AuthModalProps {
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, message }) => {
+  const [loginType, setLoginType] = useState<'cliente' | 'empleado'>('cliente');
   const [identificador, setIdentificador] = useState('');
   const [password, setPassword] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -19,13 +20,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, m
     setErrorMessage(null);
 
     if (!identificador.trim() || !password) {
-      setErrorMessage('Ingresa tu correo o RUT y tu contraseña.');
+      setErrorMessage(
+        loginType === 'cliente'
+          ? 'Ingresa tu correo o RUT y tu contraseña.'
+          : 'Ingresa tu usuario RRHH y contraseña.'
+      );
       return;
     }
 
     setIsLoading(true);
     try {
-      const response = await loginApi({ identificador, password });
+      const credentials = { identificador, password };
+      const response = loginType === 'cliente'
+        ? await loginApi(credentials)
+        : await loginEmpleadoApi(credentials);
 
       if (response.success && response.usuario && response.token) {
         onLoginSuccess?.(response.usuario, response.token);
@@ -43,6 +51,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, m
         setErrorMessage('Demasiados intentos. Espera unos minutos antes de volver a intentar.');
       } else if (response.reason === 'customer_not_provisioned') {
         setErrorMessage('Tu cuenta no está habilitada en la tienda. Contacta a soporte.');
+      } else if (response.reason === 'access_denied') {
+        setErrorMessage('Tu cuenta RRHH no tiene acceso al módulo de Ventas.');
       } else if (response.reason === 'auth_unavailable' || response.reason === 'network_error') {
         setErrorMessage('No pudimos validar tus credenciales. Inténtalo nuevamente en unos minutos.');
       } else {
@@ -72,8 +82,37 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, m
           <h2 className="modal-title" id="auth-title">Iniciar Sesión</h2>
         </div>
 
+        <div className="auth-mode-switch" role="group" aria-label="Tipo de acceso">
+          <button
+            type="button"
+            className={`auth-mode-button ${loginType === 'cliente' ? 'active' : ''}`}
+            aria-pressed={loginType === 'cliente'}
+            disabled={isLoading}
+            onClick={() => {
+              setLoginType('cliente');
+              setErrorMessage(null);
+            }}
+          >
+            Clientes
+          </button>
+          <button
+            type="button"
+            className={`auth-mode-button ${loginType === 'empleado' ? 'active' : ''}`}
+            aria-pressed={loginType === 'empleado'}
+            disabled={isLoading}
+            onClick={() => {
+              setLoginType('empleado');
+              setErrorMessage(null);
+            }}
+          >
+            Empleados
+          </button>
+        </div>
+
         <p style={{ fontSize: '13.5px', color: '#64748B' }}>
-          {message || 'Ingresa tu correo o RUT y tu contraseña.'}
+          {loginType === 'empleado'
+            ? 'Inicia sesión con las credenciales de tu cuenta RRHH.'
+            : message || 'Ingresa tu correo o RUT y tu contraseña.'}
         </p>
 
         {errorMessage && (
@@ -88,12 +127,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, m
 
         <form className="modal-form" onSubmit={handleSubmit}>
           <div className="modal-input-group">
-            <label className="modal-input-label" htmlFor="identificador">Correo o RUT</label>
+            <label className="modal-input-label" htmlFor="identificador">
+              {loginType === 'cliente' ? 'Correo o RUT' : 'Usuario RRHH'}
+            </label>
             <input
               id="identificador"
               type="text"
               className="modal-input"
-              placeholder="correo@lesgo.cl o 17.291.844-3"
+              placeholder={
+                loginType === 'cliente'
+                  ? 'correo@lesgo.cl o 17.291.844-3'
+                  : 'nombre@lesgo.cl o usuario RRHH'
+              }
               value={identificador}
               onChange={(event) => {
                 setIdentificador(event.target.value);
@@ -128,7 +173,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onClose, onLoginSuccess, m
                 <span>Validando credenciales...</span>
               </>
             ) : (
-              <span>Entrar a LesGo</span>
+              <span>{loginType === 'cliente' ? 'Entrar a LesGo' : 'Entrar al ERP'}</span>
             )}
           </button>
         </form>
