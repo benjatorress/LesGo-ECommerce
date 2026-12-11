@@ -4,6 +4,7 @@
 // síncrona (PuenteHttp) antes de registrar un cobro: espera `200` con
 // `{ id (string), habilitada (boolean), ... }` y mapea `404` a VENTA_INEXISTENTE.
 import { AppError } from '../lib/errors.js';
+import { emitirCobroConfirmadoTransferencia } from '../services/finanzasCobros.js';
 
 const parsearIdVenta = (valor) => {
   if (!/^[1-9]\d*$/.test(String(valor))) {
@@ -119,18 +120,6 @@ export const confirmarPagoTransferencia = async (req, res) => {
     const pagadoEn = resultado.pagadoEn ?? fechaSolicitada ?? new Date().toISOString();
     const idPago = `transfer-${idVenta}`;
 
-    const datos = {
-      id_venta: idVenta,
-      id_pedido: idVenta,
-      id_cliente: Number(pedido.id_cliente),
-      id_pago: idPago,
-      monto_total: Number(pedido.monto_total),
-      metodo_pago: 'transferencia',
-      estado_pago: 'pagada',
-      fecha_confirmacion: pagadoEn,
-      referencia_transaccion: referencia
-    };
-
     const paymentWebhooks = req.app.locals.paymentWebhooks;
     if (!paymentWebhooks || typeof paymentWebhooks.reserveConfirmedOrder !== 'function') {
       throw new AppError(503, 'INVENTORY_UNAVAILABLE', 'No está disponible la reserva de stock.');
@@ -139,21 +128,13 @@ export const confirmarPagoTransferencia = async (req, res) => {
 
     // El pago ya está confirmado en Ventas: un fallo de Finanzas no debe
     // revertirlo ni responder error (el dinero ya llegó). Se informa `evento`.
-    const finanzas = req.app.locals.finanzas;
-    let evento;
-    if (!finanzas || finanzas.mode === 'disabled') {
-      evento = 'skipped';
-    } else {
-      try {
-        const entrega = await finanzas.enviarCobroConfirmado(datos);
-        evento = { status: entrega?.status ?? null, ok: Boolean(entrega?.ok) };
-      } catch (error) {
-        console.error(
-          `[integracion-finanzas] cobro.confirmado no enviado para la venta ${idVenta}: ${error.message}`
-        );
-        evento = 'pending';
-      }
-    }
+    const evento = await emitirCobroConfirmadoTransferencia({
+      finanzas: req.app.locals.finanzas,
+      idVenta,
+      pedido,
+      pagadoEn,
+      referencia
+    });
 
     return res.json({
       success: true,
