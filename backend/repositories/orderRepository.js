@@ -3,6 +3,7 @@ import { AppError } from '../lib/errors.js';
 
 export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALLE_PEDIDO } = {}) {
   const outbox = new Map();
+  const closedOrderStates = new Set(['pagada', 'enviada', 'entregada']);
   return {
     mode: 'mock',
     async findByKey(customerId, key) {
@@ -58,6 +59,17 @@ export function createMockOrderRepository({ pedidos = PEDIDOS, detalles = DETALL
         detalle: detalles.filter(d => d.id_pedido === orderId),
         event
       };
+    },
+    async getSalesMetrics() {
+      const today = new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'America/Santiago'
+      }).format(new Date());
+      const closedOrders = pedidos.filter(order => closedOrderStates.has(String(order.estado).toLowerCase()));
+      const salesToday = closedOrders
+        .filter(order => String(order.fecha_pedido).slice(0, 10) === today)
+        .reduce((total, order) => total + Number(order.monto_total || 0), 0);
+
+      return { salesToday, closedOrders: closedOrders.length };
     },
     async markPaid(orderId) {
       const pedido = pedidos.find(p => p.id_pedido === orderId);
@@ -168,7 +180,7 @@ export function createOrderRepository(env = process.env) {
     return repository;
   }
   const adapter = { mode: 'postgres' };
-  for (const name of ['findByKey', 'create', 'list', 'get', 'markCrm', 'discard', 'markCancelled', 'confirmTransfer']) {
+  for (const name of ['findByKey', 'create', 'list', 'get', 'getSalesMetrics', 'markCrm', 'discard', 'markCancelled', 'confirmTransfer']) {
     adapter[name] = async (...args) => {
       try {
         const postgresRepository = await load();
