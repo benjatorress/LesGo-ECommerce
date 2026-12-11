@@ -406,3 +406,166 @@ Notas de contrato (decisiones tomadas el 2026-12-10):
 
 Rollback: vaciar `LOGISTICA_INTEGRATION_API_KEY` (el prefijo queda cerrado con
 503) o sacar el montaje del router en `app.js`.
+
+## Cobros a Finanzas (integración de eventos)
+
+Ventas notifica a Finanzas cuando un pago se confirma, y expone un `GET` para que
+Finanzas **valide la venta antes de registrar el cobro**. El diseño completo está
+en `docs/plans/2026-12-10-finanzas-evento-cobro-y-validacion.md`.
+
+### Flujo
+
+1. Stripe llama a `POST /api/webhooks/stripe`.
+2. `markPaid` transiciona el pago a `pagada` una única vez (`transitioned: true`).
+3. En esa misma transición se publica el evento `cobro.confirmado` a Finanzas,
+   en **paralelo** al CRM: no bloquea el `200` a Stripe. Si Finanzas falla, el
+   pago sigue confirmado y se registra el error en el log.
+
+> **Cobertura de métodos de pago.** El evento se emite tanto para **tarjeta**
+> (Stripe, automático) como para **transferencia** (mediante la confirmación
+> manual descrita más abajo). Los pedidos por transferencia nacen `Pendiente`;
+> hasta que se confirman no se notifican a Finanzas ni a Logística.
+
+### Destino del evento
+
+```http
+POST {FINANZAS_API_URL}/api/finanzas/integracion/eventos
+X-Api-Key: <FINANZAS_API_KEY>
+Content-Type: application/json
+```
+
+Se usa el receptor común de eventos (`/integracion/eventos`), que autentica
+**servicio a servicio** con API Key. El endpoint alternativo
+`/api/finanzas/integracion/ecommerce/cobros` existe, pero hoy exige JWT de un
+usuario `ADMIN` (sin bypass de API Key), así que un servicio recibiría `401`.
+Apunta a él con `FINANZAS_COBRO_PATH` si Finanzas lo habilita para servicios.
+
+Sobre enviado (formato `ecommerce/cobro.confirmado/1`):
+
+```json
+{
+  "id_evento": "uuid",
+  "tipo": "cobro.confirmado",
+  "version": 1,
+  "fecha": "2026-12-09T15:30:00.000Z",
+  "fuente": "ecommerce",
+  "datos": {
+    "id_venta": 10294,
+    "id_pedido": 10294,
+    "id_cliente": 15,
+    "id_pago": "501",
+    "monto_total": 120000,
+    "metodo_pago": "tarjeta",   // 'tarjeta' (Stripe) o 'transferencia' (confirmación manual)
+    "estado_pago": "pagada",
+    "fecha_confirmacion": "2026-12-09T15:30:00.000Z",
+    "referencia_transaccion": "pi_3N..."
+  }
+}
+```
+
+`id_venta = id_pedido` (relación 1:1 en esta versión). `monto_total` sale del pago
+confirmado (`ecom_pago.monto`) ya conciliado por `markPaid`.
+
+### Validación de la venta (`GET`)
+
+Finanzas llama a Ventas antes de registrar el cobro:
+
+| Método | Ruta | Qué devuelve |
+|---|---|---|
+| `GET` | `/api/integracion/ventas/:id_venta` | `{ id, habilitada, id_pedido, id_cliente, monto_total }` (todo string salvo `habilitada`) |
+
+```http
+Authorization: Bearer <FINANZAS_INTEGRATION_API_KEY>
+# o bien
+X-Api-Key: <FINANZAS_INTEGRATION_API_KEY>
+```
+
+`habilitada` es `true` sólo si el pedido está `pagada`. Errores:
+
+| Situación | Código |
+|---|---|
+| Clave no configurada en el entorno | `503 INTEGRATION_NOT_CONFIGURED` |
+| Token ausente o distinto | `401 UNAUTHENTICATED` |
+| `id_venta` no numérico o `0` | `400 INVALID_SALE_ID` |
+| Venta inexistente | `404 VENTA_INEXISTENTE` |
+| BD no disponible | `503 SALES_UNAVAILABLE` |
+
+> Finanzas debe enviar esta clave: su cliente HTTP (`PuenteHttp`) no adjunta
+> credenciales por sí solo. Sin la clave, Ventas responde `401` y Finanzas lo
+> degrada a `503 VENTA_NO_VERIFICABLE`.
+
+### Confirmación de transferencias (`POST`)
+
+Las transferencias bancarias no pasan por Stripe, así que Ventas no tiene forma
+de enterarse del abono por sí solo. Este endpoint es el **único disparador** que
+marca el pedido `Pagada`, registra `pagado_en` (que Logística lee para armar sus
+OT) y publica `cobro.confirmado` con `metodo_pago: 'transferencia'`.
+
+```http
+POST /api/integracion/ventas/:id_venta/confirmar-pago
+Authorization: Bearer <FINANZAS_INTEGRATION_API_KEY>
+# o bien
+X-Api-Key: <FINANZAS_INTEGRATION_API_KEY>
+Content-Type: application/json
+
+{
+  "fecha_confirmacion": "2026-12-09T15:30:00Z",   // opcional, ISO-8601; default now()
+  "referencia_transaccion": "TRX-987654"            // opcional, ≤100; default transfer-<id>
+}
+```
+
+Respuesta `200`:
+
+```json
+{
+  "success": true,
+  "id_venta": "10294",
+  "id_pedido": "10294",
+  "ya_confirmado": false,
+  "pagado_en": "2026-12-09T15:30:00.000Z",
+  "id_pago": "transfer-10294",
+  "evento": { "status": 201, "ok": true }
+}
+```
+
+Comportamiento:
+
+- **Idempotente.** Repetir la llamada devuelve `ya_confirmado: true` y reemite el
+  evento con el mismo `id_pago` (`transfer-<id>`); Finanzas deduplica por
+  `id_pago`, así que no se registra el cobro dos veces.
+- **No revierte el pago si Finanzas falla.** El pedido queda `Pagada`; el campo
+  `evento` informa `"pending"` (fallo de red/HTTP) o `"skipped"` (cliente
+  `disabled`). Reintentar la llamada reemite el evento.
+- Crea/actualiza la fila `ecom_pago` con `stripe_session_id = 'transfer-<id>'` y
+  `pagado_en`, en la misma transacción que la transición a `Pagada`.
+
+Errores:
+
+| Situación | Código |
+|---|---|
+| Clave no configurada en el entorno | `503 INTEGRATION_NOT_CONFIGURED` |
+| Token ausente o distinto | `401 UNAUTHENTICATED` |
+| `id_venta` no numérico o `0` | `400 INVALID_SALE_ID` |
+| `fecha_confirmacion` no parseable | `400 INVALID_CONFIRMATION_DATE` |
+| Venta inexistente | `404 VENTA_INEXISTENTE` |
+| El pedido no es `transferencia` | `409 PAYMENT_METHOD_NOT_SUPPORTED` |
+| El pedido no está `Pendiente` (cancelado, etc.) | `409 ORDER_NOT_PAYABLE` |
+| BD no disponible | `503 SALES_UNAVAILABLE` |
+
+### Variables
+
+| Variable | Default | Para qué |
+|---|---|---|
+| `FINANZAS_API_URL` | — | Base de Finanzas (p. ej. `http://host.docker.internal:3005`). Vacío = cliente `disabled`. |
+| `FINANZAS_API_KEY` | — | API Key para el evento. Vacío = cliente `disabled`. |
+| `FINANZAS_COBRO_PATH` | `/api/finanzas/integracion/eventos` | Ruta del evento (permite cambiar a `/ecommerce/cobros`). |
+| `FINANZAS_API_TIMEOUT_MS` | `5000` | Timeout de la llamada de salida. |
+| `FINANZAS_INTEGRATION_ENABLED` | `true` | `false` apaga el envío sin borrar la config. |
+| `FINANZAS_INTEGRATION_API_KEY` | — | Clave que protege el `GET` de validación y el `POST` de confirmación de transferencias. Vacío = `503` (cerrado). |
+
+`/api/health` informa `"finanzas": "http"` (o `"disabled"`).
+
+> **Entrega confiable:** hoy el envío es best-effort. Si Finanzas está caída, el
+> cobro queda sin registrar y Stripe no reintenta (el pago ya está confirmado).
+> La outbox ligera (`ecom_evento_saliente`) del plan (Task 5) **no está
+> implementada**; queda como mejora para garantizar "ningún pago sin notificar".
