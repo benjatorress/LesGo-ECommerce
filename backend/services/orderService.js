@@ -209,6 +209,25 @@ export async function createOrder({
           ...result,
           pedido: { ...result.pedido, estado: 'Pagada', pagado_en: pagadoEn }
         };
+
+        // Reserva de stock del pedido pagado. En tarjeta la dispara el webhook
+        // (`reserveConfirmedOrder`); la transferencia se confirma aquí mismo, así
+        // que la reserva debe hacerse en este punto (idempotente por id_pedido).
+        const lineasReserva = (result.detalle?.length ? result.detalle : (result.event?.payload?.items ?? []))
+          .map(linea => ({ id_producto: linea.id_producto, cantidad: Number(linea.cantidad) }));
+        if (lineasReserva.length) {
+          try {
+            await inventoryMovement.reserve({
+              idPedido: result.pedido.id_pedido,
+              lineas: lineasReserva
+            });
+          } catch (error) {
+            console.error(
+              `[pedidos] No se pudo reservar stock del pedido ${result.pedido.id_pedido}: ${error.message}`
+            );
+          }
+        }
+
         await emitirCobroConfirmadoTransferencia({
           finanzas,
           idVenta: result.pedido.id_pedido,

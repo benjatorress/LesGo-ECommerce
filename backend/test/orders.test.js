@@ -52,13 +52,14 @@ test('pedido válido no reserva stock antes del pago y conserva precios calculad
   assert.equal((await deps.orders.get(1, result.pedido.id_pedido)).detalle.length, 1);
   assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes);
 });
-test('pedido por transferencia no crea una reserva de stock', async () => {
+test('pedido por transferencia se confirma Pagada y reserva stock', async () => {
   const deps = dependencies();
   const stockAntes = (await deps.inventory.get('lego-city-station')).stock;
   let reservas = 0;
-  deps.inventoryMovement.reserve = async () => {
+  const reservaOriginal = deps.inventoryMovement.reserve;
+  deps.inventoryMovement.reserve = async (args) => {
     reservas += 1;
-    throw new Error('No se debe reservar para transferencia');
+    return reservaOriginal(args);
   };
 
   const result = await createOrder({
@@ -66,9 +67,9 @@ test('pedido por transferencia no crea una reserva de stock', async () => {
     body: { ...body(), metodo_pago: 'transferencia' }
   });
 
-  assert.equal(result.pedido.estado, 'Pendiente');
-  assert.equal(reservas, 0);
-  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes);
+  assert.equal(result.pedido.estado, 'Pagada');
+  assert.equal(reservas, 1);
+  assert.equal((await deps.inventory.get('lego-city-station')).stock, stockAntes - 2);
 });
 test('carrito vacío, cantidades inválidas, producto inexistente y stock insuficiente', async () => {
   for (const cantidad of [0, -1, 1.5, '2', null, 10001]) {
