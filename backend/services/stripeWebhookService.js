@@ -22,7 +22,7 @@ const FAILED_EVENTS = {
  * sincroniza una única vez en ese caso. Al pagar no se toca Inventario: la
  * reserva queda PENDIENTE hasta el despacho de Logística.
  */
-export function createStripeWebhookService({ paymentRepository, orders, crm, inventoryMovement }) {
+export function createStripeWebhookService({ paymentRepository, orders, crm, finanzas, inventoryMovement }) {
   /**
    * Sincronización CRM best-effort del pedido ya pagado. Reutiliza la clave
    * idempotente del pedido para que el CRM pueda descartar duplicados.
@@ -87,6 +87,7 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
     /**
      * @returns {{ received: true, ignored?: true, pending?: boolean, transitioned?: boolean,
      *             estado?: string|null, reason?: string, crmSync: Promise<string>|null,
+     *             finanzasSync: Promise<object|string>|null,
      *             inventorySync: Promise<object>|null }}
      */
     async handleEvent(event) {
@@ -95,7 +96,7 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
       const sessionId = typeof session?.id === 'string' && session.id ? session.id : null;
 
       if (!sessionId || (!PAID_EVENTS.has(type) && !FAILED_EVENTS[type])) {
-        return { received: true, ignored: true, crmSync: null, inventorySync: null };
+        return { received: true, ignored: true, crmSync: null, finanzasSync: null, inventorySync: null };
       }
 
       const pago = await ensurePago(session, sessionId);
@@ -126,12 +127,12 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
             }
           }
         }
-        return { received: true, estado: pagoCerrado?.estado ?? null, crmSync: null, inventorySync: null };
+        return { received: true, estado: pagoCerrado?.estado ?? null, crmSync: null, finanzasSync: null, inventorySync: null };
       }
 
       if (type === 'checkout.session.completed' && session.payment_status !== 'paid') {
         // Pago asincrónico aún en curso: se espera a async_payment_succeeded.
-        return { received: true, pending: true, crmSync: null, inventorySync: null };
+        return { received: true, pending: true, crmSync: null, finanzasSync: null, inventorySync: null };
       }
 
       // CLP es de cero decimales, así que `amount_total` llega en la misma escala
@@ -147,6 +148,7 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
           transitioned: false,
           reason: result.reason,
           crmSync: null,
+          finanzasSync: null,
           inventorySync: null
         };
       }
@@ -165,16 +167,42 @@ export function createStripeWebhookService({ paymentRepository, orders, crm, inv
         }
       }
 
-      // No se espera al CRM ni a Inventario para responder 200 a Stripe: si uno
-      // falla, el pago sigue confirmado y no provoca reintentos innecesarios.
+      // No se espera al CRM ni a Finanzas/Inventario para responder 200 a Stripe:
+      // si uno falla, el pago sigue confirmado y no provoca reintentos
+      // innecesarios. El evento `cobro.confirmado` se envía sólo si Finanzas
+      // está configurado y hay datos conciliables.
       const crmSync = syncCrm(idPedido, idCliente).catch((error) => {
         console.error(`[pagos] CRM no sincronizado para el pedido ${idPedido}: ${error.message}`);
         return 'pending';
       });
 
+      const montoTotal = Number(result.pago?.monto);
+      const puedeEnviar = finanzas?.mode === 'http'
+        && Number.isSafeInteger(idPedido) && idPedido > 0
+        && Number.isSafeInteger(idCliente) && idCliente > 0
+        && Number.isSafeInteger(montoTotal) && montoTotal > 0
+        && pago.id_pago !== undefined && pago.id_pago !== null;
+      const finanzasSync = puedeEnviar
+        ? finanzas.enviarCobroConfirmado({
+            // En esta versión `id_venta = id_pedido` (relación 1:1).
+            id_venta: idPedido,
+            id_pedido: idPedido,
+            id_cliente: idCliente,
+            id_pago: String(pago.id_pago),
+            monto_total: montoTotal,
+            metodo_pago: 'tarjeta',
+            estado_pago: 'pagada',
+            fecha_confirmacion: result.pago.pagado_en ?? new Date().toISOString(),
+            referencia_transaccion: String(session.payment_intent ?? session.id ?? sessionId).slice(0, 100)
+          }).catch((error) => {
+            console.error(`[finanzas] cobro.confirmado no enviado para el pago ${pago.id_pago}: ${error.message}`);
+            return 'pending';
+          })
+        : null;
+
       // Al pagar no se toca Inventario: la reserva queda PENDIENTE hasta que
       // Logística despache. El egreso (despacho) pertenece a ese flujo.
-      return { received: true, transitioned: true, crmSync, inventorySync: null };
+      return { received: true, transitioned: true, crmSync, finanzasSync, inventorySync: null };
     }
   };
 }
